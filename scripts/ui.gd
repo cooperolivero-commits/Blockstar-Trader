@@ -339,12 +339,12 @@ func btn(t:String, cb:Callable, enabled:bool = true, primary:bool = false) -> Bu
 		b.add_theme_color_override("font_color", GOLD)
 	return b
 
-func lbl(t:String, sz:int = 18, c:Color = Color(0.92, 0.94, 1.0), wrap:bool = true) -> Label:
+func lbl(t:String, sz:int = 18, c:Color = Color(0.92, 0.94, 1.0), wrap_text:bool = true) -> Label:
 	var l := Label.new()
 	l.text = t
 	l.add_theme_font_size_override("font_size", px(sz))
 	l.add_theme_color_override("font_color", c)
-	if wrap:
+	if wrap_text:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.custom_minimum_size = Vector2(200, 0)
 	return l
@@ -914,7 +914,7 @@ func draw_stat(c:Control) -> void:
 		y += 20
 	var wn = Game.wanted_here()
 	if wn > 0:
-		draw_text(c, Vector2(14, y + 2), "WANTED " + "★".repeat(wn) + "  GUARDS ATTACK ON SIGHT", Color(1.0, 0.35, 0.4), 13, false, font_b)
+		draw_text(c, Vector2(14, y + 2), "WANTED " + "★".repeat(wn) + "  · GUARDS HOSTILE", Color(1.0, 0.35, 0.4), 13, false, font_b)
 		y += 20
 	var nh = y + 8.0
 	if absf(nh - stat_h) > 1.0:
@@ -1930,6 +1930,8 @@ func open_cheats() -> void:
 			["Spawn pirates", func(): main.cheat_spawn()],
 			["Get the Wayfarer (walkable ship)", func(): Game.cheat_ship("wayfarer")],
 			["Spawn a freighter (space)", func(): main.space.cheat_freighter()],
+			["Become faction leader", func(): cheat_lead()],
+			["Win campaign stage", func(): cheat_campaign_step()],
 		]
 		for a in acts:
 			var cb2: Callable = a[1]
@@ -1940,6 +1942,41 @@ func open_cheats() -> void:
 				refresh()
 			grid.add_child(btn(a[0], doit))
 		content.add_child(grid)
+		if main.mode == "space":
+			# jump straight onto a landing pad anywhere in this system (playtesting)
+			sec("Land at (this system)")
+			var g3 := GridContainer.new()
+			g3.columns = 3
+			g3.add_theme_constant_override("h_separation", 10)
+			g3.add_theme_constant_override("v_separation", 8)
+			var sy: Dictionary = Game.gal[int(Game.s.sys)]
+			for pk in sy.planets.size():
+				for sid in sy.planets[pk].st:
+					var st2: Dictionary = Game.st[sid]
+					var land = func():
+						close_all()
+						main.enter_settlement(st2, "pad")
+					g3.add_child(btn("%s (%s, %s)" % [st2.name, st2.kind, st2.pt], land))
+			content.add_child(g3)
+			# warp straight to a faction capital and ride up into its sanctuary
+			sec("Faction sanctuaries")
+			var g4 := GridContainer.new()
+			g4.columns = 2
+			g4.add_theme_constant_override("h_separation", 10)
+			for fk in ["lumen", "umbral"]:
+				var fid: String = fk
+				var visit = func():
+					close_all()
+					for id in Game.st:
+						var cap: Dictionary = Game.st[id]
+						if cap.kind == "capital" and cap.get("hub", "") == fid:
+							main.space.arrive(int(cap.sys))
+							await main.enter_settlement(cap, "pad")
+							main.surf.disembark()
+							main.enter_sanctuary(cap, main.surf.mp)
+							return
+				g4.add_child(btn("Visit the %s sanctuary" % D.FAC[fid].n, visit))
+			content.add_child(g4)
 		if main.mode == "foot" and main.surf.se != null:
 			sec("Teleport (on foot)")
 			var g2 := GridContainer.new()
@@ -1960,6 +1997,25 @@ func open_cheats() -> void:
 				close_all()
 				main.surf.skim_lineup()
 			g2.add_child(btn("Skimmer lineup", lineup))
+			var lineup2 = func():
+				close_all()
+				main.surf.people_lineup()
+			g2.add_child(btn("People lineup", lineup2))
+			var tour = func():
+				close_all()
+				main.surf.shop_tour()
+			g2.add_child(btn("Shop tour (next)", tour))
+			var SS = load("res://scripts/shopstyle.gd")
+			var restyle = func():
+				close_all()
+				var i: int = SS.ALL.find(SS.force)
+				SS.force = "" if i == SS.ALL.size() - 1 else SS.ALL[i + 1]
+				toast("Rebuilding town: " + ("every shop is " + SS.force if SS.force != "" else "normal shop styles"))
+				main.surf.tour_i = -1
+				await main.enter_settlement(main.cur_st, "pad")
+				main.surf.disembark()
+				main.surf.shop_tour()
+			g2.add_child(btn("Force shop style (next)", restyle))
 			content.add_child(g2)
 	open("cheats", "Cheats", b)
 
@@ -2923,6 +2979,99 @@ func shop_hub(se:Dictionary) -> void:
 			choice("Leave "+f.n+"?","You keep your rank here, but lose access to its powers until you rejoin.",[{"t":"Stay","fn":func(): open_shop("hub",se)},{"t":"Leave","fn":confirm}])
 		content.add_child(btn("Leave the faction",leave,not trial))
 
+## Speaking to a faction's leaders at the top of its sanctuary.
+func leader_talk(fac:String, who:String) -> void:
+	var s: Dictionary = Game.s
+	var f: Dictionary = D.FAC[fac]
+	var say = func(text:String): cutscene([{"who": who, "col": f.col, "text": text}], fac)
+	var lumen := fac == "lumen"
+	if s.get("leader", "") == fac:
+		choice(who, ("The council stands with you, First Luminary." if lumen else "...") + " Where shall the %s march next?" % f.n,
+			[{"t": "Open the war table", "fn": func(): open_war()}, {"t": "Not yet", "fn": func(): pass}])
+		return
+	if s.get("leader", "") != "":
+		say.call("You lead the %s. You have no business on this floor, and few friends in this building." % D.FAC[s.leader].n)
+		return
+	if s.fac != fac:
+		say.call("The council does not receive outsiders. Serve the light first." if lumen else "Kneel to the Covenant, or leave my sight.")
+		return
+	var done := int(s.get("facjobs", 0))
+	if Game.rank_i() < 3:
+		var need := 9 - done
+		say.call(("Serve the light, %s. %d more duties and the council will hear your name." if lumen else "Prove your hunger, %s. %d more duties, and perhaps I will notice you.") % [Game.rank_name(), need])
+		return
+	var trial_text := ("You have served faithfully. One trial remains: best the Warden of Trials in single combat, here, before the council. Win, and you will lead the Order and its war against the Covenant."
+		if lumen else "You have done well. Too well. There is one way to lead the Covenant: take it from me. Draw your blade, and we'll see whose ambition is greater.")
+	choice("Trial of Ascension", trial_text, [
+		{"t": "Accept the trial", "sub": "A hard duel. Heal up first.", "fn": func(): main.surf.start_ascension(fac)},
+		{"t": "Not yet", "fn": func(): pass}])
+
+## The war table: pick an enemy system and run its three-stage campaign.
+func cheat_lead() -> void:
+	var f := str(Game.s.get("fac", ""))
+	if f == "":
+		toast("Join a faction first.", "w")
+		return
+	Game.ascend(f)
+
+func cheat_campaign_step() -> void:
+	var q = Game.s.quest
+	if q == null or not q.has("campaign"):
+		toast("No campaign running.", "w")
+		return
+	if main.surf != null:
+		main.surf.objective = null
+	Game.campaign_step_done(q)
+
+func open_war() -> void:
+	var b = func():
+		var s: Dictionary = Game.s
+		var me: String = s.get("leader", "")
+		if me == "":
+			note("Only the leader of a faction can direct its war.")
+			return
+		var foe := Game.enemy_of(me)
+		var held := 0
+		var theirs := 0
+		for sy in Game.gal:
+			if str(sy.get("fac", "")) == me: held += 1
+			elif str(sy.get("fac", "")) == foe: theirs += 1
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 28)
+		for pair in [[me, held], [foe, theirs]]:
+			var l2 = lbl("%s: %d systems" % [D.FAC[pair[0]].n, pair[1]], 19, D.col(D.FAC[pair[0]].col))
+			l2.autowrap_mode = TextServer.AUTOWRAP_OFF
+			hb.add_child(l2)
+		content.add_child(hb)
+		note("Each campaign has three stages: sink their flagship in orbit, storm the garrison on the ground, then defeat the system's governor. Win all three and the system is yours.")
+		var q = s.quest
+		if q != null and q.has("campaign"):
+			sec("Current campaign")
+			card(str(q.title), "", str(q.obj) + "   ·   " + Game.where(Game.obj_of(q)), [])
+			return
+		if q != null:
+			note("You still have a job on: %s. Drop it to start a campaign." % str(q.get("title", "a job")))
+			var drop = func():
+				main.surf.drop_quest()
+				render()
+			content.add_child(btn("Drop that job", drop, true))
+			return
+		var targets: Array = Game.war_targets()
+		if targets.is_empty():
+			note("There is nothing left to conquer. The galaxy answers to you.")
+			return
+		sec("Enemy systems")
+		for sy2 in targets.slice(0, 10):
+			var i: int = sy2.i
+			var site: Dictionary = Game.campaign_site(i)
+			var r2 = Game.route_to(i)
+			var jumps := "out of range" if r2.is_empty() else ("here" if r2.size() <= 1 else ("1 jump" if r2.size() == 2 else "%d jumps" % (r2.size() - 1)))
+			var go = func():
+				close_all()
+				Game.start_campaign(i)
+			card(sy2.name, jumps, "Held by the %s. Seat of power: %s (%s)." % [D.FAC[foe].n, site.name, site.kind], [btn("Begin the campaign", go, true, true)])
+	open("war", "War table", b)
+
 ## The pad terminal: everything for your ship in one place.
 func open_terminal(se:Dictionary) -> void:
 	open_shop("ship", se)
@@ -3057,12 +3206,12 @@ func shop_tailor() -> void:
 	set_preview(preview_look)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
-	var tr := TextureRect.new()
-	tr.texture = preview_vp.get_texture()
-	tr.custom_minimum_size = Vector2(260, 380)
-	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	h.add_child(tr)
+	var trect := TextureRect.new()
+	trect.texture = preview_vp.get_texture()
+	trect.custom_minimum_size = Vector2(260, 380)
+	trect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	trect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	h.add_child(trect)
 	var v := VBoxContainer.new()
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(v)

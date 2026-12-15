@@ -51,7 +51,7 @@ func toast(t:String, k:String = "n") -> void:
 	if main() != null and main().ui != null:
 		main().ui.toast(t, k)
 
-static func default_name() -> String:
+func default_name() -> String:
 	for k in ["USER", "USERNAME"]:
 		var v := OS.get_environment(k)
 		if v != "":

@@ -327,6 +327,15 @@ func station_model() -> Node3D:
 			for i in 3:
 				var dx: float = (i-1)*9
 				Vox.box(acc,Vector3(dx-3.6,side*9.5-1,-8),Vector3(7.2,2,16),0xbab7ac if i!=1 else 0x8a684b)
+		# The outer face is what pilots see on approach.
+		Vox.box(acc,Vector3(15.95,-2.7,-9.7),Vector3(0.38,5.4,19.4),0x283544)
+		for bay in 5:
+			var z0 := -8.9+bay*3.68
+			Vox.box(acc,Vector3(16.32,-1.8,z0),Vector3(0.36,3.6,2.81),0x101926)
+			for row in 2:
+				Vox.box(em,Vector3(16.67,-1.25+row*1.52,z0+0.21),Vector3(0.11,0.83,2.39),0x996f44 if (bay+row+k)%3 else 0x354557)
+			for y in [-6.5,3.7]:
+				Vox.box(acc,Vector3(15.9,y,z0-0.15),Vector3(0.86,2.81,3.1),0x846249 if bay==2 else 0x627183)
 		if k % 6 == 0:
 			for i in 5:
 				var rise := 24.0 - 2.0*absf(i-2)
@@ -357,7 +366,14 @@ func station_model() -> Node3D:
 			var mx: float = x + (5 - i if side < 0 else i) * 6
 			var nose := 29 - 0.72 * i * i
 			Vox.box(acc, Vector3(mx, -22 + inset, -92 + inset), Vector3(6, 54 - 2 * inset, nose + 92 - inset), 0x45536b if i % 2 == 0 else 0x506584, true)
-			Vox.box(em, Vector3(mx, 18 - inset * 0.45, nose), Vector3(6, 2, 0.42), 0x6ff0ff)
+			Vox.box(acc,Vector3(mx+0.31,3,nose-0.11),Vector3(5.38,6.78,0.46),0x233341)
+			for slat in 8:
+				Vox.box(acc,Vector3(mx+0.58,3.42+0.778*slat,nose+0.35),Vector3(4.84,0.38,0.43),0x67778c)
+			for u in [0.26,5.39]:
+				Vox.box(acc,Vector3(mx+u,-4+inset*0.25,nose),Vector3(0.36,16.0-inset*0.25,0.68),0xb18b61)
+			Vox.box(acc,Vector3(mx+0.13,17.5-inset*0.45,nose),Vector3(5.74,2.71,0.41),0x26354b)
+			for window in 3:
+				Vox.box(em,Vector3(mx+0.49+1.8*window,18.2-inset*0.45,nose+0.41),Vector3(1.37,1.21,0.19),0x6d989e)
 			Vox.box(em, Vector3(mx + 1, -6 + inset * 0.35, nose), Vector3(4, 0.82, 0.42), 0xffb652)
 		for z in [50,85,120,155]:
 			Vox.box(em,Vector3(side*36,-9,z),Vector3(2,4,4),0x66ebff)
@@ -608,9 +624,9 @@ func update(dt:float) -> void:
 		# Begin generating the destination while there is still room to fly.
 		var normal: Vector3 = (pos-p.pos).normalized()
 		var inward := -fwd().dot(normal)
-		var ready: bool = not auto or nav_city=="" or (nav_city in p.d.st and city_axis(nav_city).dot(normal)>0.93)
+		var can_land: bool = not auto or nav_city=="" or (nav_city in p.d.st and city_axis(nav_city).dot(normal)>0.93)
 		var entry: float = p.R*1.25 + minf(speed*1.9,p.R*0.24)
-		if not descending and ready and not p.d.st.is_empty() and d < entry and inward > 0.12 and (not auto or nav_city!="") and speed>0.5:
+		if not descending and can_land and not p.d.st.is_empty() and d < entry and inward > 0.12 and (not auto or nav_city!="") and speed>0.5:
 			descending = true
 			descend(Game.st[approach_city(p)])
 			return
@@ -728,10 +744,10 @@ func autopilot(dt:float, turn:float, ang:Vector3) -> Vector3:
 	return Vector3.ZERO
 
 func update_camera(dt:float, boosting:bool) -> void:
-	var len: float = ship.get_meta("len")
-	var back = 2.2 * len + 14.0 + 6.0 * boost_k
+	var slen: float = ship.get_meta("len")
+	var back = 2.2 * slen + 14.0 + 6.0 * boost_k
 	# follow in the ship's frame so the camera never falls behind at boost speed
-	var want_off = -fwd() * back + bas.y * (len * 0.5 + 4.0)
+	var want_off = -fwd() * back + bas.y * (slen * 0.5 + 4.0)
 	if cam_off.length() > back * 4.0 or cam_off.length() < 1.0:
 		cam_off = want_off
 	cam_off = cam_off.lerp(want_off, minf(1.0, dt * 8.0))
@@ -847,9 +863,9 @@ func set_nav(k:int, city_id:String = "") -> void:
 func fire_player(st:Dictionary) -> void:
 	fire_cd = 0.16
 	var guns: int = st.guns
-	var len: float = ship.get_meta("len")
+	var slen: float = ship.get_meta("len")
 	var spread = 2.5 + guns
-	var off = Vector3((gun_i % 2 * 2 - 1) * spread * (0.5 if guns == 1 else 1.0), -0.5, len * 0.35)
+	var off = Vector3((gun_i % 2 * 2 - 1) * spread * (0.5 if guns == 1 else 1.0), -0.5, slen * 0.35)
 	gun_i += 1
 	var o = pos + bas * off
 	var dir = fwd()
@@ -866,7 +882,7 @@ func fire_player(st:Dictionary) -> void:
 		Net.p_shot.rpc(sys_i, o, dir * 1600.0 + fwd() * speed)
 	Sfx.play("laser", 0.7)
 
-func spawn_shot(o:Vector3, v:Vector3, owner:String, dmg:float, c:int) -> void:
+func spawn_shot(o:Vector3, v:Vector3, by:String, dmg:float, c:int) -> void:
 	var m := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.5, 0.5, 14.0)
@@ -875,7 +891,7 @@ func spawn_shot(o:Vector3, v:Vector3, owner:String, dmg:float, c:int) -> void:
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(m)
 	m.global_transform = Transform3D(bfwd(v.normalized()), o)
-	shots.append({"node": m, "pos": o, "vel": v, "life": 1.6, "owner": owner, "dmg": dmg})
+	shots.append({"node": m, "pos": o, "vel": v, "life": 1.6, "owner": by, "dmg": dmg})
 
 func cycle_target() -> void:
 	if enemies.is_empty():
@@ -924,15 +940,15 @@ func fire_missile() -> void:
 		Net.p_missile.rpc(sys_i, pos + bas * Vector3(0, -2, 4), bas, str(target.eid))
 
 ## owner: "p" mine, "e" an AI ship's (aimed at pilot tgt_peer; 0 means me), "r" another pilot's (just for show).
-func launch_missile(o:Vector3, b:Basis, tgt, owner:String, tgt_peer:int = 0) -> void:
+func launch_missile(o:Vector3, b:Basis, tgt, by:String, tgt_peer:int = 0) -> void:
 	var m := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(1.2, 1.2, 5.0)
 	m.mesh = bm
-	m.material_override = Vox.glow(0xffffff if owner == "p" else 0xff5040, 2.0)
+	m.material_override = Vox.glow(0xffffff if by == "p" else 0xff5040, 2.0)
 	root.add_child(m)
-	var mine: bool = owner == "e" and (tgt_peer == 0 or tgt_peer == Net.my_id())
-	missiles.append({"node": m, "pos": o, "vel": b.z * (speed + 200.0), "life": 9.0, "owner": owner, "target": tgt, "decoy": null, "at_me": mine, "tp": tgt_peer})
+	var mine: bool = by == "e" and (tgt_peer == 0 or tgt_peer == Net.my_id())
+	missiles.append({"node": m, "pos": o, "vel": b.z * (speed + 200.0), "life": 9.0, "owner": by, "target": tgt, "decoy": null, "at_me": mine, "tp": tgt_peer})
 	if o.distance_to(pos) < 3000.0:
 		Sfx.play("missile")
 	if mine:
@@ -972,6 +988,8 @@ func pop_flares() -> void:
 
 func hurt(n:float) -> void:
 	n *= Game.diff_in()
+	if Game.cheat("god"):
+		n = 0.0
 	shake = 0.35
 	if shield > 0.0:
 		var a = minf(shield, n)
@@ -1008,8 +1026,9 @@ func quest_spawns() -> void:
 			main.ui.toast("%s is here! Their ship is marked in gold." % q.target, "b")
 		else:
 			spawn_ship("freighter", true, q.target)
-			spawn_ship("police", false)
-			main.ui.toast("The freighter is here, with an escort. Its ship is marked in gold.", "b")
+			spawn_ship("escort", false)
+			spawn_ship("escort", false)
+			main.ui.toast("The freighter is here, with a hired escort. Its ship is marked in gold.", "b")
 
 func spawner(dt:float) -> void:
 	spawn_t -= dt
@@ -1059,6 +1078,11 @@ func spawn_ship(kind:String, quest:bool, name_s:String = "", near = null, qo:int
 			mk = ["pol", 0]
 			hp = 90.0
 			nm = "Patrol " + str(randi() % 90 + 10)
+		"escort":
+			# private guns hired by the freighter's owner, not the law: shooting them isn't a crime
+			mk = ["ship", randi() % D.SHIPS.size()]
+			hp = 80.0
+			nm = "Escort " + D.nm(D.rng(randi()), 2, 2)
 		"freighter":
 			mk = ["ship", 12]
 			hp = 260.0
@@ -1072,7 +1096,7 @@ func spawn_ship(kind:String, quest:bool, name_s:String = "", near = null, qo:int
 		hp *= 1.8
 	var a = randf() * TAU
 	var p: Vector3 = near + Vector3(cos(a), randf_range(-0.3, 0.3), sin(a)).normalized() * randf_range(3000, 4500)
-	var hostile = kind == "pirate" or (kind == "police" and Game.bounty_total() > 0)
+	var hostile = kind in ["pirate", "escort"] or (kind == "police" and Game.bounty_total() > 0)
 	eid_n += 1
 	make_enemy({"eid": "%d_%d" % [Net.my_id(), eid_n], "mk": mk, "pos": p, "bas": bfwd(near - p), "hp": hp, "max": hp, "sh": hp * 0.4, "kind": kind,
 		"hostile": hostile, "name": nm, "spd": 200.0 + randf() * 90.0 if kind != "freighter" else 110.0,

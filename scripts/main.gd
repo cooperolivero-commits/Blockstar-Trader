@@ -57,7 +57,17 @@ func _ready() -> void:
 	env.glow_intensity = 0.9
 	env.glow_bloom = 0.08
 	env.glow_hdr_threshold = 1.1
-	env.ssao_enabled = false
+	# contact shadows in corners and under feet; a big part of not looking like flat plastic
+	env.ssao_enabled = true
+	env.ssao_radius = 1.4
+	env.ssao_intensity = 2.2
+	env.ssao_power = 1.6
+	env.ssao_detail = 0.6
+	env.ssao_light_affect = 0.15
+	# slightly filmic grade: less candy saturation, a little more contrast
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 0.9
+	env.adjustment_contrast = 1.06
 	sky_mat = ProceduralSkyMaterial.new()
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -66,6 +76,10 @@ func _ready() -> void:
 	add_child(wenv)
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
+	# voxel models are double-sided: without extra bias their curved sides streak with shadow acne
+	sun.shadow_bias = 0.06
+	sun.shadow_normal_bias = 3.2
+	sun.shadow_blur = 1.4
 	sun.directional_shadow_max_distance = 220.0
 	sun.light_energy = 1.1
 	sun.rotation_degrees = Vector3(-50, 30, 0)
@@ -218,6 +232,7 @@ func apply_gfx() -> void:
 	update_retro()
 	var lo: bool = Game.cfg.get("gfx", "high") == "low"
 	sun.shadow_enabled = not lo
+	env.ssao_enabled = not lo
 	get_viewport().scaling_3d_scale = 0.75 if lo else 1.0
 	env.glow_enabled = not lo
 
@@ -556,6 +571,51 @@ func enter_interior(se2:Dictionary) -> void:
 		surf.start_foot_at(surf.start_p if surf.start_p != null else Vector3(0, 0, 0))
 		ui.toast("Aboard the %s." % se2.name, "g")
 	transition(go, Color(0, 0, 0))
+
+## Faction sanctuary: the upper halls above a hub (or a capital's temple).
+func enter_sanctuary(city:Dictionary, ret:Vector3) -> void:
+	var fac: String = city.get("hub", "")
+	if fac == "":
+		return
+	Game.s.sanct_ret = {"city": city.id, "x": ret.x, "z": ret.z}
+	if is_instance_valid(surf.car):
+		var parked: Vector3 = surf.car_p
+		Game.s.sanct_ret["skimmer"] = {"x":parked.x,"z":parked.z,"yaw":surf.car_yaw,"height":surf.car_h}
+	var se2 := {"id": "sanct_" + str(city.id), "name": D.FAC[fac].hub if city.kind != "capital" else D.FAC[fac].cap,
+		"kind": "sanctuary", "hub": fac, "seed": int(city.seed) + 515, "sys": city.sys, "pl": city.get("pl", 0),
+		"pt": "station", "shops": {}, "city": city.id}
+	var go = func():
+		cur_st = se2
+		space.visible = false
+		surf.visible = true
+		await surf.build(se2)
+		surf.start_foot_at(surf.start_p if surf.start_p != null else Vector3(0, 0, 0))
+		ui.toast("%s · %s" % [se2.name, "Hall of Trials"], "g")
+	transition(go, Color(0, 0, 0))
+	Sfx.play("door")
+
+func leave_sanctuary() -> void:
+	var info: Dictionary = Game.s.get("sanct_ret", {})
+	var city: Dictionary = Game.st.get(str(info.get("city", Game.s.docked)), Game.st.get(Game.s.docked, {}))
+	if city.is_empty():
+		return
+	var go = func():
+		await enter_settlement(city, "pad")
+		surf.disembark()
+		if info.has("skimmer") and city.id == info.city and is_instance_valid(surf.car):
+			var saved: Dictionary = info.skimmer
+			var px := float(saved.x)
+			var pz := float(saved.z)
+			surf.car_p = Vector3(px,maxf(surf.ground_at(px,pz),surf.sea_y+0.3),pz)
+			surf.car_h = float(saved.height)
+			surf.car_yaw = float(saved.yaw)
+			surf.car.position = surf.car_p + Vector3.UP*surf.car_h
+			surf.car.rotation = Vector3(0,surf.car_yaw,0)
+		Game.s.erase("sanct_ret")
+		if info.has("x"):
+			surf.teleport(Vector3(float(info.x), 0, float(info.z)))
+	transition(go, Color(0, 0, 0))
+	Sfx.play("door")
 
 func return_to_space() -> void:
 	var go = func():

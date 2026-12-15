@@ -33,6 +33,9 @@ class Acc:
 	## optional placement transform: boxes are built in local space then moved/rotated by this
 	var xf = Transform3D.IDENTITY
 	var use_xf := false
+	## surface pattern for the city shader, stored in vertex alpha: -1 = default (brick),
+	## 0 plain, 1 brick, 2 metal panels, 3 stone blocks
+	var pat := -1
 
 # ------------------------------------------------------------------ materials
 static func mats() -> void:
@@ -93,9 +96,10 @@ static func quad(a:Acc, f:int, o:Vector3, s:Vector3, c:Color) -> void:
 		p2 = a.xf * p2
 		p3 = a.xf * p3
 		nn = a.xf.basis * nn
-	a.v.append(p0); a.v.append(p1); a.v.append(p2)
-	a.v.append(p0); a.v.append(p2); a.v.append(p3)
-	for i in 6:
+	a.v.append(p0); a.v.append(p1); a.v.append(p2); a.v.append(p3)
+	if a.pat >= 0:
+		c.a = (a.pat + 0.5) / 8.0
+	for i in 4:
 		a.n.append(nn)
 		a.c.append(c)
 
@@ -116,6 +120,21 @@ static func to_mesh(a:Acc) -> ArrayMesh:
 		return null
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
+	# Each face keeps its original normals, tint, material flag and winding.
+	# Reuse its diagonal vertices, never weld different voxels or edges.
+	var quads: int = a.v.size() >> 2
+	var indices := PackedInt32Array()
+	indices.resize(quads*6)
+	for face in quads:
+		var n := face*6
+		var first := face*4
+		indices[n]=first
+		indices[n+1]=first+1
+		indices[n+2]=first+2
+		indices[n+3]=first
+		indices[n+4]=first+2
+		indices[n+5]=first+3
+	arr[Mesh.ARRAY_INDEX]=indices
 	arr[Mesh.ARRAY_VERTEX] = a.v
 	arr[Mesh.ARRAY_NORMAL] = a.n
 	arr[Mesh.ARRAY_COLOR] = a.c
@@ -416,45 +435,121 @@ static func head_mesh(k:String, skin:int, e:int) -> Array:
 		cache[key] = part(h[0], h[1], h[2], h[3], false)
 	return cache[key]
 
+## Torso silhouette (shape only). y 0 = belt line, 13 = collar. Built to read as a body, not a block:
+## hips, a pinched waist, a chest that widens into rounded deltoids (the arms grow out of these),
+## a sloped collar. The neck is added by the callers (y 14..15).
 static func torso_fn(x:float, y:float, z:float, cx:float, cz:float, wid:float = 1.0) -> bool:
-	var w = (4.6 if y < 3 else (4.3 + (y - 3) / 9.0 * 1.9 if y < 12 else 6.2 - (y - 11) * 1.3)) * wid
-	var d = 3.6 if (y >= 6 and y <= 11) else 3.3
-	return pow((x - cx) / w, 2) + pow((z - cz) / d, 2) <= 1.0
+	if y > 13:
+		return false
+	var dx = x - cx
+	var dz = z - cz
+	var w: float
+	var d: float
+	var fz := 0.0
+	if y <= 2:
+		w = 4.5
+		d = 3.2
+	elif y <= 5:
+		w = 4.1 + (y - 3) * 0.06
+		d = 3.05
+	elif y <= 10:
+		w = 4.25 + (y - 5) * 0.18
+		d = 3.45
+		fz = 0.3
+	elif y <= 12:
+		w = 5.2 - (y - 11) * 0.55
+		d = 3.25
+		fz = 0.15
+	else:
+		w = 3.3
+		d = 2.5
+	w *= wid
+	if pow(dx / w, 2) + pow((dz - fz) / d, 2) <= 1.0:
+		return true
+	# deltoids: round shoulder caps the arm pivots sit inside
+	if y >= 9:
+		for sd in [-1.0, 1.0]:
+			if pow((dx - sd * 4.9 * wid) / 2.0, 2) + pow((y - 11.0) / 2.3, 2) + pow(dz / 2.25, 2) <= 1.0:
+				return true
+	return false
+
+## Neck column above the collar, a touch behind centre.
+static func neck_fn(x:float, y:float, z:float, cx:float, cz:float) -> bool:
+	return y >= 12 and y <= 15 and Vector2(x - cx, (z - cz) + 0.35).length() <= 1.65
+
+## Limb radii (in voxels) along their length, y 0 = hand/foot end.
+static func arm_r(y:int) -> float:
+	return [1.45, 1.55, 1.45, 1.25, 1.4, 1.55, 1.65, 1.55, 1.75, 1.9, 1.95, 2.05, 2.0, 1.65][clampi(y, 0, 13)]
+
+static func leg_r(y:int) -> float:
+	return [0.0, 0.0, 0.0, 1.4, 1.55, 1.8, 1.95, 1.85, 1.7, 1.8, 2.0, 2.15, 2.25, 2.35, 2.45, 2.5, 2.5, 2.4][clampi(y, 0, 17)]
+
+## Arm voxel test: tapered, bicep a little forward, a mitten hand with a thumb.
+## Returns 0 empty, 1 sleeve/arm, 2 hand.
+static func arm_shape(x:int, y:int, z:int) -> int:
+	if y <= 2:
+		if ell(x, y, z, 2, 1.4, 2.1, 1.35, 1.75, 1.6): return 2
+		if y >= 1 and x == 2 and z == 4 and y <= 2: return 2   # thumb
+		return 0
+	var fz := 0.25 if (y >= 8 and y <= 10) else 0.0
+	return 1 if Vector2(x - 2, z - 2 - fz).length() <= arm_r(y) else 0
+
+## Leg voxel test: thigh, knee, calf (bulging back), ankle, and a boot with a toe and heel.
+## Returns 0 empty, 1 trouser, 2 boot, 3 sole.
+static func leg_shape(x:int, y:int, z:int, cx:float = 3.0, cz:float = 3.5) -> int:
+	if y <= 2:
+		var foot = ell(x, y, z, cx, 1.1, cz + 1.0, 1.75, 1.6, 3.2)
+		if not foot: return 0
+		return 3 if y == 0 else 2
+	if y == 3:
+		return 2 if Vector2(x - cx, z - cz).length() <= 1.6 else 0
+	var bz := -0.3 if (y >= 4 and y <= 7) else 0.0
+	return 1 if Vector2(x - cx, z - cz - bz).length() <= leg_r(y) else 0
 
 static func npc_parts() -> Dictionary:
-	if cache.has("npc_parts"):
-		return cache["npc_parts"]
+	if cache.has("npc_parts2"):
+		return cache["npc_parts2"]
 	var pf1 = func(x, y, z):
-		var yoke: bool = y >= 10 and y <= 12 and pow((x - 6) / 5.7, 2) + pow((z - 3.5) / 3.1, 2) <= 1.0
-		if not torso_fn(x, y, z, 6, 3.5) and not yoke: return 0
-		if y <= 1: return 0xd0d0d0 if (y == 1 and x == 6 and z >= 6) else 0x404040
+		if not torso_fn(x, y, z, 8, 4): return 0
+		if y <= 1: return 0xd0d0d0 if (y == 1 and x == 8 and z >= 7) else 0x404040
 		if y == 13: return 0xe8e8e8
-		if z >= 6 and x == 6 and y >= 4 and y <= 10 and y % 2 == 0: return 0xdddddd
+		if z >= 7 and x == 8 and y >= 4 and y <= 10 and y % 2 == 0: return 0xdddddd
 		return W
-	var torso = part(13, 14, 8, pf1, false)
+	var torso = part(17, 14, 9, pf1, false)
 	var pf2 = func(x, y, z):
-		if y <= 2: return 0xe8c09a if ell(x, y, z, 2, 1.5, 2.2, 2, 1.8, 2) else 0
-		if Vector2(x - 2, z - 2).length() <= (2.2 if y >= 11 else 1.75): return 0xdddddd if y == 3 else W
+		var a = arm_shape(x, y, z)
+		if a == 2: return 0xe8c09a
+		if a == 1: return 0xdddddd if y == 3 else (0xeeeeee if y == 7 else W)
 		return 0
 	var arm = limb(5, 14, 5, pf2, 7)
 	var pf3 = func(x, y, z):
-		if y <= 2: return 0x2a2a2a if ell(x, y, z, 2.5, 1, 4, 2.4, 1.6, 3.6) else 0
-		var r = 2.4 if y >= 12 else (2.1 if y >= 5 else 1.8)
-		return W if Vector2(x - 2.5, z - 3).length() <= r else 0
-	var leg = limb(6, 18, 8, pf3, 9)
-	var pf4 = func(x, y, z):
-		# long robe used by faction adepts: torso + skirt down to the ankles
-		if y >= 18:
-			var yk: bool = y - 18 >= 10 and y - 18 <= 12 and pow((x - 6) / 5.8, 2) + pow((z - 4.5) / 3.3, 2) <= 1.0
-			return W if (torso_fn(x, y - 18, z, 6, 4.5, 1.05) or yk) else 0
-		var w = 4.0 + (18 - y) * 0.09
-		if pow((x - 6) / w, 2) + pow((z - 4.5) / (3.6 + (18 - y) * 0.06), 2) <= 1.0:
-			return 0xd8d8d8 if y == 17 else W
+		var l = leg_shape(x, y, z)
+		if l == 3: return 0x1a1a1a
+		if l == 2: return 0x2a2a2a
+		if l == 1: return 0xe6e6e6 if y == 4 else W
 		return 0
-	var robe = part(13, 32, 10, pf4, false)
+	var leg = limb(7, 18, 8, pf3, 9)
+	var pf4 = func(x, y, z):
+		# long robe used by faction adepts: torso + skirt down to the ankles, with folds
+		if y >= 18:
+			return W if torso_fn(x, y - 18, z, 8, 4.5, 1.05) else 0
+		var w = 4.2 + (18 - y) * 0.1
+		if pow((x - 8) / w, 2) + pow((z - 4.5) / (3.6 + (18 - y) * 0.06), 2) <= 1.0:
+			if y == 17: return 0xd8d8d8
+			return 0xe4e4e4 if (x + (y / 4)) % 4 == 0 else W
+		return 0
+	var robe = part(17, 32, 10, pf4, false)
 	var d = {"torso": torso, "arm": arm, "leg": leg, "robe": robe}
-	cache["npc_parts"] = d
+	cache["npc_parts2"] = d
 	return d
+
+## A short neck, untinted (skin), for NPC bodies whose torso mesh is tinted by shirt colour.
+static func neck_mesh(skin:int) -> Array:
+	var key = "neck_%d" % skin
+	if not cache.has(key):
+		var nf = func(x, y, z): return skin if neck_fn(x, y + 12, z, 2, 2) else 0
+		cache[key] = part(5, 4, 5, nf, false)
+	return cache[key]
 
 const PARTS = [["head", 0.0, 1.42, 0.0], ["torso", 0.0, 0.8, 0.0], ["arm", 0.39, 1.4, 0.0], ["arm", -0.39, 1.4, 0.0], ["leg", 0.11, 0.81, 0.0], ["leg", -0.11, 0.81, 0.0]]
 const TORSO_Y := 0.89
@@ -463,7 +558,8 @@ const HIP_Y := 0.89
 const LEG_S := Vector3(0.82, 1.1, 0.82)
 const TORSO_S := Vector3(0.84, 1.0, 0.82)
 const ARM_S := Vector3(0.72, 1.08, 0.72)
-const HEAD_S := 0.6
+const HEAD_S := 0.54
+const SHOULDER_X := 0.265
 
 static func add_geo(p:Node3D, gg:Array, tint_m, y:float = 0.0, sc:Vector3 = Vector3.ONE) -> void:
 	if gg[0] != null:
@@ -512,7 +608,7 @@ static func person(head:Array, torso_m:Array, arm_m, leg_mR, leg_mL, tints:Array
 	pivot.add_child(torso)
 	add_geo(torso, torso_m, tm.call(1), 0.0, TORSO_S)
 	var headp := Node3D.new()
-	headp.position = Vector3(0, 0.62 * TORSO_S.y + 0.02, 0)
+	headp.position = Vector3(0, 0.62 * TORSO_S.y + 0.05, 0)
 	headp.scale = Vector3.ONE * HEAD_S
 	torso.add_child(headp)
 	add_geo(headp, head, null)
@@ -520,7 +616,7 @@ static func person(head:Array, torso_m:Array, arm_m, leg_mR, leg_mL, tints:Array
 	var joints := []
 	for side in [1.0, -1.0]:
 		var a := Node3D.new()
-		a.position = Vector3(0.39 * TORSO_S.x * side, 0.58, 0)
+		a.position = Vector3(SHOULDER_X * side, 0.56, 0)
 		torso.add_child(a)
 		joints.append(rig_limb(a, arm_m, tm.call(2), ARM_S))
 		parts.append(a)
@@ -540,11 +636,109 @@ static func person(head:Array, torso_m:Array, arm_m, leg_mR, leg_mL, tints:Array
 static func hand(g:Node3D) -> Node3D:
 	return g.get_meta("joints")[0]
 
-static func npc(sp:Dictionary, skin:int, shirt:int, pants:int, robed:bool = false) -> Node3D:
-	var P = npc_parts()
+## Everyday clothing for townsfolk. Each is a different cut, not a recolour of one mannequin.
+const NPC_STYLES = ["tee", "jacket", "vest", "jumpsuit", "poncho", "coat", "tunic"]
+const BOOTS = [0x2a1e16, 0x1a1a1e, 0x4a3a2a, 0x3a3f48, 0x5a4030]
+
+static func under_col(shirt:int) -> int:
+	return 0x2e2b30 if D.col(shirt).get_luminance() > 0.55 else 0xe6dfcf
+
+## Baked (untinted) clothing meshes for one style + palette. Cached.
+static func npc_outfit(style:String, skin:int, shirt:int, pants:int) -> Dictionary:
+	var key = "npco_%s_%d_%d_%d" % [style, skin, shirt, pants]
+	if cache.has(key):
+		return cache[key]
+	var us: int = under_col(shirt)
+	var dark: int = D.shade(shirt, 0.62)
+	var light: int = D.shade(shirt, 1.18)
+	var boot: int = BOOTS[(shirt ^ (pants >> 3)) % BOOTS.size()]
+	var belt := 0x3a2a1e
+	var tf = func(x, y, z):
+		var wide: bool = style == "poncho" and y >= 4 and pow((x - 8) / (5.2 + (y - 4) * 0.28), 2) + pow((z - 4) / 3.9, 2) <= 1.0
+		if not torso_fn(x, y, z, 8, 4) and not wide:
+			return 0
+		var dx = absf(x - 8)
+		var f: bool = z >= 7
+		match style:
+			"tee":
+				if y <= 1: return 0xc8a050 if (f and dx <= 0.6 and y == 1) else belt
+				if y == 13: return dark
+				return shirt
+			"jacket", "coat":
+				if f and y >= 3 and dx <= 0.6 + (y - 3) * 0.16: return us
+				if f and y >= 9 and dx <= 0.9 + (y - 3) * 0.16 + 0.9: return dark     # lapels
+				if f and y == 4 and dx >= 2.0 and dx <= 3.4: return dark              # pocket flaps
+				if y <= 0: return dark
+				return shirt
+			"vest":
+				if y <= 1: return belt
+				if f and dx <= 0.7: return us if y % 3 != 0 else 0xc8a050
+				if dx >= 4.4 or y >= 12: return us                                   # shirt sleeves/shoulders show
+				return shirt
+			"jumpsuit":
+				if y <= 1: return 0x2a2a2e if not (f and dx <= 0.6) else 0xb0b4bc
+				if f and dx <= 0.4 and y >= 2: return dark                           # zip
+				if f and y >= 8 and y <= 10 and dx >= 1.5 and dx <= 3.2: return dark # chest pocket
+				if y == 13: return dark
+				return shirt
+			"poncho":
+				if wide and not torso_fn(x, y, z, 8, 4):
+					return shirt if (y / 2) % 3 != 0 else us
+				if y >= 4: return shirt if (y / 2) % 3 != 0 else us
+				return pants
+			"tunic":
+				if y <= 2 and y >= 1: return D.shade(us, 0.8) if (x + z) % 3 else us   # sash
+				return shirt if y != 13 else dark
+		return shirt
+	var torso = part(17, 14, 9, tf, false)
+	var af = func(x, y, z):
+		var a = arm_shape(x, y, z)
+		if a == 0:
+			if style == "poncho" and y >= 9 and y <= 13 and Vector2(x - 2, z - 2).length() <= 2.3: return shirt
+			return 0
+		if a == 2: return skin
+		match style:
+			"tee": return shirt if y >= 10 else (dark if y == 9 else skin)
+			"jacket", "coat": return dark if y == 3 else shirt
+			"vest": return D.shade(us, 0.9) if y == 3 else us
+			"jumpsuit": return 0x2a2a2e if y == 3 else shirt
+			"poncho": return D.shade(us, 0.85)
+			"tunic": return shirt if y >= 7 else (0xcbb894 if y % 2 == 0 else 0xa8946a)
+		return shirt
+	var arm = limb(5, 14, 5, af, 7)
+	var lf = func(x, y, z):
+		var l = leg_shape(x, y, z)
+		if l == 0: return 0
+		if l == 3: return D.shade(boot, 0.55)
+		if l == 2: return boot
+		var pc: int = shirt if style == "jumpsuit" else pants
+		if style == "jumpsuit" and (y == 8 or y == 9) and z >= 5: return dark            # knee pads
+		if style == "tunic" and y >= 4 and y <= 7: return 0xcbb894 if y % 2 == 0 else 0xa8946a  # shin wraps
+		if y >= 4 and y <= 5 and style in ["coat", "jacket", "vest"]: return boot        # tall boots
+		if (x <= 0 or x >= 6) and y >= 10 and style == "tee": return D.shade(pc, 0.85)     # side seam
+		return pc
+	var leg = limb(7, 18, 8, lf, 9)
+	var skirt = null
+	if style in ["coat", "tunic"]:
+		var L := 9 if style == "coat" else 5
+		var sf2 = func(x, y, z):
+			var down = L - 1 - y
+			var w = 4.6 + down * 0.16
+			if pow((x - 8) / w, 2) + pow((z - 4) / (3.4 + down * 0.08), 2) > 1.0: return 0
+			if pow((x - 8) / (w - 1.1), 2) + pow((z - 4) / (2.3 + down * 0.08), 2) <= 1.0: return 0  # hollow
+			if style == "coat" and z >= 6 and absf(x - 8) <= 0.5 + down * 0.25: return 0             # open front
+			return dark if y == 0 else shirt
+		skirt = part(17, L, 10, sf2, true)
+	var d = {"torso": torso, "arm": arm, "leg": leg, "skirt": skirt}
+	cache[key] = d
+	return d
+
+static func npc(sp:Dictionary, skin:int, shirt:int, pants:int, robed:bool = false, style:String = "") -> Node3D:
 	var h = head_mesh(sp.k, skin, 0)
 	var g: Node3D
+	var hv: int = absi(hash([skin, shirt, pants, sp.k]))
 	if robed:
+		var P = npc_parts()
 		g = person(h, P.robe, P.arm, [null, null], [null, null], [null, tint(shirt), tint(shirt), tint(shirt)])
 		# the robe mesh starts at the ankles: drop it so it hangs from the hips
 		for c in g.get_meta("parts")[1].get_children():
@@ -552,11 +746,27 @@ static func npc(sp:Dictionary, skin:int, shirt:int, pants:int, robed:bool = fals
 				c.position.y = -TORSO_Y
 				c.scale = Vector3(TORSO_S.x, 1.05, TORSO_S.z)
 	else:
-		g = person(h, P.torso, P.arm, P.leg, P.leg, [null, tint(shirt), tint(shirt), tint(shirt), tint(pants), tint(pants)])
-	# NPC torsos are narrower than the hero's outfits: bring the shoulders in so the arms join the body
-	var pp: Array = g.get_meta("parts")
-	for i in [2, 3]:
-		pp[i].position.x = signf(pp[i].position.x) * 0.25
+		if style == "":
+			style = NPC_STYLES[hv % NPC_STYLES.size()]
+		var O = npc_outfit(style, skin, shirt, pants)
+		g = person(h, O.torso, O.arm, O.leg, O.leg)
+		var torso_n: Node3D = g.get_meta("parts")[1]
+		if O.skirt != null:
+			add_geo(torso_n, O.skirt, null, 0.0, Vector3(TORSO_S.x, 1.0, TORSO_S.z))
+		# body build: some people are broad, some are slight
+		var bw := 0.9 + float((hv >> 4) % 100) / 100.0 * 0.26
+		for c in torso_n.get_children():
+			if c.has_meta("geo"):
+				c.scale.x *= bw
+				c.scale.z *= 0.95 + (bw - 0.9) * 0.4
+		var pp: Array = g.get_meta("parts")
+		for i in [2, 3]:
+			pp[i].position.x *= bw
+	# skin-coloured neck between collar and head
+	var nk = mi(neck_mesh(skin))
+	nk.position = Vector3(0, 12 * CS * TORSO_S.y, 0)
+	nk.scale = TORSO_S
+	g.get_meta("parts")[1].add_child(nk)
 	g.set_meta("blink", [h, head_mesh(sp.k, skin, 2)])
 	return g
 
@@ -695,21 +905,26 @@ static func o_boot(o:String) -> int:
 		_: return 0x2a1e16
 
 static func outfit_meshes(o:String) -> Dictionary:
-	var key = "outfit_" + o
+	var key = "outfit2_" + o
 	if cache.has(key):
 		return cache[key]
+	var armored: bool = o in ["trooper", "hunter", "dread"]
 	var pf5 = func(x, y, z):
-		if not torso_fn(x, y, z, 7, 4, 1.04):
-			var rr = Vector2((x - 7) / 4.0, (z - 4) / 3.4).length()
-			if y == 13 and rr <= 1.2 and rr > 0.85 and z < 6: return 0x2e2e36 if o == "dread" else 0xe9e4d6
+		if not torso_fn(x, y, z, 8, 4, 1.04):
+			if neck_fn(x, y, z, 8, 4):
+				if y <= 13: return 0x2e2e36 if o in ["dread", "trooper"] else 0
+				return (0x1c1c22 if o == "dread" else (0x16161a if o == "trooper" else SKIN))
 			return 0
-		return o_torso(o, z >= 6.5, absf(x - 7), y, x, z)
-	var torso = part(15, 14, 9, pf5, false)
+		return o_torso(o, z >= 7.0, absf(x - 8), y, x - 1, z)
+	var torso = part(17, 16, 9, pf5, false)
 	var glove = o_glove(o)
 	var pf6 = func(x, y, z):
-		if y <= 2: return glove if ell(x, y, z, 2, 1.5, 2.2, 2.1, 1.9, 2.1) else 0
-		var r = 2.2 if y >= 11 else 1.85
-		if Vector2(x - 2, z - 2).length() > r: return 0
+		var a = arm_shape(x, y, z)
+		if a == 2: return glove
+		if a == 0:
+			# shoulder pauldron on armour
+			if armored and y >= 10 and Vector2(x - 2, z - 2).length() <= 2.45 and y <= 13: return o_arm(o, 12, x, z)
+			return 0
 		return o_arm(o, y, x, z)
 	var arm = limb(5, 14, 5, pf6, 7)
 	var boot = o_boot(o)
@@ -717,11 +932,12 @@ static func outfit_meshes(o:String) -> Dictionary:
 	for hol in [false, true]:
 		var pf7 = func(x, y, z):
 			var outer: bool = (x <= 1) if hol else (x >= 5)
-			if y <= 2: return boot if ell(x, y, z, 3, 1, 4, 2.4, 1.6, 3.6) else 0
+			var l = leg_shape(x, y, z)
 			if hol and o != "trooper" and y >= 9 and y <= 14 and x <= 0 and z >= 2 and z <= 4:
 				return 0x2a2a2a if y == 14 else (0x3a2414 if y == 10 else 0x4a3020)
-			var r = 2.4 if y >= 12 else (2.15 if y >= 6 else 2.0)
-			if Vector2(x - 3, z - 3).length() > r: return 0
+			if l == 3: return D.shade(boot, 0.6)
+			if l == 2: return boot if y <= 2 or o in ["trooper", "hunter", "dread", "scav", "rebel"] else D.shade(boot, 0.9)
+			if l == 0: return 0
 			return o_leg(o, y, outer, x, z)
 		legs.append(limb(7, 18, 8, pf7, 9))
 	var d = {"torso": torso, "arm": arm, "legA": legs[0], "legB": legs[1]}
@@ -998,9 +1214,9 @@ static func ship_mesh(v:Dictionary) -> Dictionary:
 		var h2: int = hz[z]
 		var w2: int = mini(int(wzA[z]) - 1, 3)
 		for x in range(-w2, w2 + 1):
-			m[Vector3i(x, h2 + 1, z)] = colv if (z == L - 14 or absi(x) == w2 or z % 4 == 0) else (EM | 0x9fe7ff)
+			m[Vector3i(x, h2 + 1, z)] = colv if (z == L - 14 or absi(x) == w2 or z % 4 == 0) else 0x365872
 			if z > L - 12 and z < L - 7 and absi(x) < w2:
-				m[Vector3i(x, h2 + 2, z)] = EM | 0xbff2ff
+				m[Vector3i(x, h2 + 2, z)] = 0x243444 if z%3==0 or x==0 else 0x77aab8
 	# wings
 	var taper: float = v.get("taper", 0.6)
 	for zz in wl:
@@ -1037,7 +1253,7 @@ static func ship_mesh(v:Dictionary) -> Dictionary:
 	for k in 22:
 		var z4 = r.randi_range(4, maxi(4, L - 16))
 		var x4 = r.randi_range(-int(wzA[z4]) + 1, int(wzA[z4]) - 1)
-		m[Vector3i(x4, int(hz[z4]) + 1, z4)] = (EM | 0xffd27a) if r.randf() < 0.2 else dark
+		m[Vector3i(x4, int(hz[z4]) + 1, z4)] = 0xbb8648 if r.randf() < 0.2 else dark
 	if hulls.size() > 1:
 		for z in range(int(L * 0.25), int(L * 0.75)):
 			for x in range(hulls[0], hulls[hulls.size() - 1] + 1):
@@ -1067,7 +1283,58 @@ static func ship_mesh(v:Dictionary) -> Dictionary:
 			for dz in range(-1, 2):
 				m[Vector3i(x6, y6, zc + dz)] = (EM | acc) if (dz == 0 and ai % 25 < 2) else colv
 	var meshes = map_mesh(m, VS, Vector3(0, 0, -L / 2.0), 0.05)
-	var d = {"m": meshes, "len": L * VS, "h": (H + 2) * VS, "engines": engines, "w": (maxh + Wd + span) * VS}
+	# Flush inspection covers, fasteners and radiator slats on exposed hull plates.
+	var fittings := Acc.new()
+	for hx in hulls:
+		for z in range(5,int(L*0.69),6):
+			for side in [-1,1]:
+				var xx: int = hx+side*(Wd-1)
+				var level: int = hz[z]
+				var cell := Vector3i(xx,level,z)
+				if not m.has(cell) or m.has(cell+Vector3i.UP): continue
+				var origin := Vector3(xx*VS,(level+1)*VS,(z-L*0.5)*VS)
+				box(fittings,origin+Vector3(0.008,0,0.006),Vector3(0.484,0.042,0.488),0x313e4e)
+				for rib in 5:
+					box(fittings,origin+Vector3(0.046,0.042,0.04+rib*0.088),Vector3(0.408,0.037,0.044),light if rib%2 else 0x697584)
+				if m.has(cell+Vector3i(0,0,1)) and not m.has(cell+Vector3i(0,1,1)):
+					box(fittings,origin+Vector3(0.023,0,0.522),Vector3(0.454,0.059,0.456),dark)
+					for pin in [0.054,0.396]:
+						for tip in [0.551,0.89]:
+							box(fittings,origin+Vector3(pin,0.059,tip),Vector3(0.049,0.027,0.049),0xd6b572)
+	# Skin exposed upper surfaces with inspection seams and inset wing markings.
+	for z in range(1,L-1):
+		for side in [-1,1]:
+			var rim: int = wzA[z]
+			var upper := Vector3i(side*rim,hz[z],z)
+			if m.has(upper) and not m.has(upper+Vector3i(0,1,0)):
+				var p := Vector3(upper.x*VS,(upper.y+1)*VS,(z-L*0.5)*VS)
+				box(fittings,p+Vector3(0.022,0,0.014),Vector3(0.456,0.024,0.472),dark if z%5==0 else light)
+				if z%3==0:
+					box(fittings,p+Vector3(0.12,0.024,0.184),Vector3(0.26,0.026,0.118),0x343a42)
+			if z>=wz and z<wz+wl:
+				var run := roundi(span*(1.0-float(z-wz)/wl*taper))
+				for offset in range(2,run,3):
+					var wx: int = side*(rim+offset)
+					var level := 2 if m.has(Vector3i(wx,2,z)) else 1
+					if not m.has(Vector3i(wx,level,z)) or m.has(Vector3i(wx,level+1,z)): continue
+					var p := Vector3(wx*VS,(level+1)*VS,(z-L*0.5)*VS)
+					box(fittings,p+Vector3(0.018,0,0.017),Vector3(0.465,0.027,0.466),dark)
+					box(fittings,p+Vector3(0.057,0.027,0.062),Vector3(0.38,0.018,0.376),light if offset>2 else acc)
+					if z%3==0:
+						for j in 3:
+							box(fittings,p+Vector3(0.101,0.046,0.106+j*0.105),Vector3(0.298,0.037,0.047),0x344050)
+	# Fin spars and a narrow contrast stripe down each rudder face.
+	for z in range(1,5):
+		var span_y := float(6-z)*VS
+		for side in [-1,1]:
+			var rudder := Vector3(0.25+side*0.25,(int(hz[z])+1)*VS,(z-L*0.5)*VS)
+			box(fittings,rudder+Vector3(-0.034,0,0.02),Vector3(0.068,span_y-0.06,0.064),dark)
+			box(fittings,rudder+Vector3(-0.039,span_y-0.37,0.084),Vector3(0.078,0.142,0.414),0xe0c79b)
+	for nozzle in engines:
+		for edge in [-1,1]:
+			for j in 6:
+				box(fittings,nozzle+Vector3(edge*1.07-0.061,-0.69+j*0.25,-0.067),Vector3(0.122,0.104,0.105),0xaa8053 if j%3==0 else 0x626e78)
+	var d = {"detail":to_mesh(fittings),"m": meshes, "len": L * VS, "h": (H + 2) * VS, "engines": engines, "w": (maxh + Wd + span) * VS}
 	cache[key] = d
 	return d
 
@@ -1080,6 +1347,8 @@ static func ship(v:Dictionary, scale:float = 1.0) -> Node3D:
 	g.add_child(shim)
 	shim.add_child(inner)
 	mi(d.m, inner)
+	if d.detail != null:
+		mi([d.detail,null],inner,false)
 	var flames := []
 	for e in d.engines:
 		var f := MeshInstance3D.new()
@@ -1155,6 +1424,11 @@ static func build_gear(g:Node3D) -> void:
 		box(a, Vector3(-0.2, -height + 0.2, -0.2), Vector3(0.4, height * 0.4, 0.4), 0xdde4ef, true)
 		box(a, Vector3(-0.62, -height, -0.87), Vector3(1.24, 0.24, 1.74), 0x293344, true)
 		box(a, Vector3(-0.5, -height + 0.24, -0.6), Vector3(1, 0.12, 1.2), 0x667486, true)
+		for side in [-1,1]:
+			box(a,Vector3(side*0.34-0.049,-height*0.58,-0.06),Vector3(0.098,height*0.56,0.12),0x393735)
+			for j in 5:
+				box(a,Vector3(side*0.56-0.082,-height+0.12,j*0.31-0.69),Vector3(0.164,0.15,0.15),0xb78544 if j%2 else 0x656e77)
+				box(a,Vector3(side*0.3-0.06,-0.41-j*0.129,-0.22),Vector3(0.12,0.044,0.44),0x384254)
 		cache[key] = [to_mesh(a), null]
 	var legs: Array = g.get_meta("legs")
 	var length := float(g.get_meta("len")) / float(g.get_meta("sc"))
@@ -1254,10 +1528,24 @@ static func prop(kind:String, variant:int = 0) -> Array:
 				for y in r.randi_range(3, 7):
 					m[Vector3i(x, y, z)] = [0xff7a8a, 0xffb05a, 0xc07aff][k % 3]
 		"lamp":
-			for y in 10:
-				m[Vector3i(0, y, 0)] = 0x3a3f48
-			m[Vector3i(1, 10, 0)] = 0x3a3f48
-			m[Vector3i(1, 9, 0)] = EM | 0xffe0a0
+			# Cast iron foot, brass collars, stepped enamel hood and a caged mantle.
+			var post := Acc.new()
+			var light := Acc.new()
+			for tier in [[0.0,0.22,0.36],[0.22,0.13,0.29],[0.35,0.68,0.2],[1.03,0.09,0.23],[1.12,2.82,0.102],[3.94,0.1,0.17],[4.04,0.25,0.122]]:
+				var radius: float=tier[2]
+				box(post,Vector3(-radius,tier[0],-radius),Vector3(radius*2,tier[1],radius*2),0x344045 if tier[1]>0.15 else 0xb88c51)
+			for side in [-1,1]:
+				box(post,Vector3(side*0.2-0.027,0.46,-0.04),Vector3(0.054,0.45,0.08),0xb89154)
+				for j in 4:
+					box(post,Vector3(side*(0.15+j*0.048)-0.05,4.06+j*0.055,-0.071),Vector3(0.1,0.065,0.142),0x4e625c)
+				for wing in [-1,1]:
+					box(post,Vector3(side*0.245-0.029,4.31,wing*0.245-0.029),Vector3(0.058,0.63,0.058),0x364345)
+			box(light,Vector3(-0.21,4.35,-0.21),Vector3(0.42,0.55,0.42),0xffcd80)
+			for j in 5:
+				var radius := [0.31,0.39,0.30,0.18,0.075][j] as float
+				box(post,Vector3(-radius,4.27 if j==0 else 4.92+(j-1)*0.105,-radius),Vector3(radius*2,0.105,radius*2),0xb6884f if j%3==0 else 0x365251)
+			cache[key]=[to_mesh(post),to_mesh(light)]
+			return cache[key]
 		"fountain":
 			for x in range(-6, 7):
 				for z in range(-6, 7):
@@ -1349,6 +1637,8 @@ static func sk_engine(m:Dictionary, cx:int, cy:int, z0:int, z1:int, r:float, cas
 				elif z == z1: c = 0xb8bcc4 if d > r - 0.8 else (0x16181c if (x + y) % 2 == 0 else 0x5a5e68)
 				elif z >= z1 - 1 and d < r - 0.8: c = 0x16181c
 				elif (z - z0) % 5 == 0: c = band
+				elif d>r-1.1 and (abs(x-cx)==1 or abs(y-cy)==1):
+					c = 0xd8be8c if (z-z0)%5==1 else 0x343c46
 				elif d > r - 0.6 and y > cy: c = sk_wear(casing, x, y, z)
 				m[Vector3i(x, y, z)] = c
 	# small top fin
@@ -1391,6 +1681,12 @@ static func sk_hull(m:Dictionary, L:int, hw:Callable, yb:int, yt:Callable, body:
 				if y == yb: c = 0x3a3f48
 				elif y == band_y or y == band_y + 1: c = trim if ax >= w - 1 else body
 				m[Vector3i(x, y, z)] = sk_wear(c, x, y, z)
+
+## Skimmers with a roof or canopy: whoever sits inside is hidden so their body never pokes through.
+const SKIM_CLOSED = ["dart", "brick", "bubble"]
+
+static func skim_closed(id:String) -> bool:
+	return id in SKIM_CLOSED
 
 static func skim_model(id:String, paint:int = -1) -> Node3D:
 	var key = "skim2_%s_%d" % [id, paint]
@@ -1649,6 +1945,7 @@ static func skim_model(id:String, paint:int = -1) -> Node3D:
 	g.set_meta("thr", thr)
 	g.set_meta("seat", Vector3((seat_v.x + 0.5) * SK, seat_v.y * SK + 0.15, (seat_v.z - 1.0 + off.z) * SK))
 	g.set_meta("body", body_n)
+	g.set_meta("closed", skim_closed(id))
 	return g
 
 ## Exhaust length/brightness: k = 0 idle .. 1 full speed, boost = 0..1.

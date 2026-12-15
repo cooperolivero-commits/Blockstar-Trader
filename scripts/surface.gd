@@ -24,7 +24,7 @@ var fxs := []
 var pops := []
 var inter := []
 var roadm = PackedByteArray()      # 1 where there is street or sidewalk
-var ceil = PackedByteArray()       # interior ceiling height (walk-in shops)
+var ceil_h = PackedByteArray()       # interior ceiling height (walk-in shops)
 var street_nodes = []              # junction positions (Vector2)
 var street_adj = []                # neighbours per junction
 var shop_rooms := []
@@ -170,19 +170,24 @@ void vertex(){ local_p=VERTEX; local_n=NORMAL; }
 void fragment(){
 	vec3 n=abs(local_n);
 	vec2 p=n.y>0.5 ? local_p.xz : vec2(n.x>n.z ? local_p.z : local_p.x,local_p.y);
-	vec2 grid=p/(metal ? vec2(1.64,1.08) : vec2(1.05,0.51));
-	if(!metal && n.y<0.5){grid.x+=mod(floor(grid.y),2.0)*0.5;}
+	// vertex alpha picks the surface: 1.0 = default brick (or metal indoors), else id/8
+	int pat = COLOR.a > 0.97 ? (metal ? 2 : 1) : int(floor(COLOR.a * 8.0));
+	bool panel = pat == 2;
+	vec2 cellsz = panel ? vec2(1.64,1.08) : (pat == 3 ? vec2(1.2,0.6) : vec2(1.05,0.51));
+	vec2 grid=p/cellsz;
+	if(pat != 2 && n.y<0.5){grid.x+=mod(floor(grid.y),2.0)*0.5;}
 	vec2 cell=fract(grid);
 	float seam=min(min(cell.x,cell.y),min(1.0-cell.x,1.0-cell.y));
 	float near_fade=1.0-smoothstep(8.0,45.0,length(VERTEX));
 	float tile=grain(floor(grid));
-	float value=0.93+tile*0.14;
-	value+=near_fade*((grain(floor(p*13.0))-0.5)*0.18 - (1.0-smoothstep(0.0,0.036,seam))*0.28);
-	if(metal && max(min(cell.x,1.0-cell.x),min(cell.y,1.0-cell.y))<0.066){value-=0.22*near_fade;}
+	float value = pat == 0 ? 0.97 + tile * 0.04 : 0.93+tile*0.14;
+	float seam_k = pat == 0 ? 0.0 : 0.28;
+	value+=near_fade*((grain(floor(p*13.0))-0.5)*(pat == 0 ? 0.12 : 0.18) - (1.0-smoothstep(0.0,0.036,seam))*seam_k);
+	if(panel && max(min(cell.x,1.0-cell.x),min(cell.y,1.0-cell.y))<0.066){value-=0.22*near_fade;}
 	vec3 base=pow(COLOR.rgb,vec3(2.2))*value;
 	ALBEDO=base;
 	EMISSION=base*(metal ? 0.26 : 0.16);
-	ROUGHNESS=0.84;
+	ROUGHNESS= panel ? 0.6 : 0.84;
 }
 """
 		masonry.shader = shader
@@ -231,21 +236,16 @@ func build(s_:Dictionary) -> void:
 		gm.position.y = sea_y
 	if pt.get("ocean", false):
 		gmat.albedo_color = D.col(0x2a6ab8)
-		gmat.metallic = 0.3
-		gmat.roughness = 0.2
-		var plat := MeshInstance3D.new()
-		var bx := BoxMesh.new()
-		bx.size = Vector3(size + 160, 2, size + 260)
-		plat.mesh = bx
-		plat.position = Vector3(0, -0.99, 40)
-		plat.material_override = Vox.tint(0x8a9099)
-		root.add_child(plat)
+		gm.position.y = sea_y
+		gmat.metallic = 0.12
+		gmat.roughness = 0.54
 	var acc = Vox.Acc.new()
 	var em = Vox.Acc.new()
 	roadm = PackedByteArray()
 	roadm.resize(gw * gw)
-	ceil = PackedByteArray()
-	ceil.resize(gw * gw)
+	ceil_h = PackedByteArray()
+	ceil_h.resize(gw * gw)
+	ceil_h.fill(0)
 	shop_rooms.clear()
 	props_i.clear()
 	city = CityGen.new()
@@ -274,7 +274,7 @@ func build(s_:Dictionary) -> void:
 	await build_map_tex()
 
 func is_interior() -> bool:
-	return se != null and se.kind in ["station", "freighter", "deck"]
+	return se != null and se.kind in ["station", "freighter", "deck", "sanctuary"]
 
 ## Stations, freighters and your own deck: built indoors, lit like a ship, stars outside.
 func build_interior() -> void:
@@ -290,14 +290,20 @@ func build_interior() -> void:
 	var em = Vox.Acc.new()
 	roadm = PackedByteArray()
 	roadm.resize(gw * gw)
-	ceil = PackedByteArray()
-	ceil.resize(gw * gw)
+	ceil_h = PackedByteArray()
+	ceil_h.resize(gw * gw)
+	ceil_h.fill(0)
 	shop_rooms.clear()
 	props_i.clear()
 	street_nodes.clear()
 	street_adj.clear()
 	inter.clear()
 	dock_mouth = null
+	ascension = {}
+	if se.kind == "sanctuary":
+		# warm temple light, or the Covenant's red gloom
+		main.env.ambient_light_energy = 0.72 if se.hub == "lumen" else 0.8
+		main.env.ambient_light_color = Color(0.95, 0.9, 0.8) if se.hub == "lumen" else Color(0.7, 0.45, 0.5)
 	InteriorGen.new().build(self, acc, em)
 	architecture_mesh(acc)
 	root.add_child(Vox.mi([null, Vox.to_mesh(em)]))
@@ -310,6 +316,29 @@ func teleport(p:Vector3) -> void:
 	mp = Vector3(p.x, ground_at(p.x, p.z), p.z)
 	me.position = mp
 	snap_cam = true
+
+## Cheat: stand back from the next shop and look at its front.
+var tour_i := -1
+func shop_tour() -> void:
+	if doors.is_empty():
+		return
+	tour_i = (tour_i + 1) % doors.size()
+	var dd: Dictionary = doors[tour_i]
+	var face: Vector3 = dd.get("face", Vector3(0, 0, -1))
+	var p: Vector3 = dd.front + face * 9.0
+	teleport(p)
+	cam_yaw = atan2(face.x, face.z)
+	cam_pitch = -0.12
+	main.ui.toast("%s (%s)" % [dd.name, dd.get("style", "classic")])
+
+## Ride a sanctuary lift to another floor.
+func lift_to(fl:int) -> void:
+	var go = func():
+		teleport(Vector3(InteriorGen.SANCT_X[fl], 0, 14.5))
+		cam_yaw = 0.0
+		main.ui.toast(InteriorGen.SANCT_NAMES[fl] if (fl < 2 or se.hub == "lumen") else "Throne room", "n")
+	main.transition(go, Color(0, 0, 0))
+	Sfx.play("door")
 
 func start_foot_at(p:Vector3) -> void:
 	ensure_me()
@@ -421,14 +450,14 @@ func terr_at(x:float, z:float) -> float:
 func in_ship(x:float, z:float, y:float = 0.0) -> bool:
 	if ship == null or not is_instance_valid(ship) or not ship.visible:
 		return false
-	var len: float = ship.get_meta("len")
+	var slen: float = ship.get_meta("len")
 	var h: float = ship.get_meta("h")
 	if y > sp.y + h + 0.5:
 		return false
 	var lp: Vector3 = ship.global_transform.affine_inverse() * Vector3(x, sp.y + 0.5, z)
 	var sc = float(ship.get_meta("sc", 1.0))
 	lp *= sc
-	return absf(lp.z) < len * 0.5 and absf(lp.x) < maxf(1.5, len * 0.16)
+	return absf(lp.z) < slen * 0.5 and absf(lp.x) < maxf(1.5, slen * 0.16)
 
 func ground_at(x:float, z:float) -> float:
 	var g = terr_at(x, z)
@@ -536,8 +565,7 @@ func build_terrain() -> void:
 	if tamp <= 0.0:
 		return
 	var rr = D.rng(int(se.seed) + 99)
-	var buf := PackedFloat32Array()
-	var cnt := 0
+	var tiles := {}
 	# two rings: fine 8 m columns near the city, coarse 24 m columns to the horizon
 	for ring in [[8.0, 0.0, 648.0], [24.0, 648.0, 2688.0]]:
 		var cs: float = ring[0]
@@ -564,27 +592,49 @@ func build_terrain() -> void:
 					var soil := D.col(pt.g).lerp(D.col(pt.g2), 0.12 + 0.09 * sin(x * 0.044 + z * 0.028))
 					c = soil.lerp(c, 0.31 * city_flat(x, z))
 				# transform rows: basis x, origin x / basis y, origin y / basis z, origin z
+				var key := Vector3i(ix >> 5, iz >> 5, int(cs))
+				if not tiles.has(key): tiles[key]=PackedFloat32Array()
+				var buf: PackedFloat32Array=tiles[key]
 				buf.append_array([cs, 0.0, 0.0, x, 0.0, hh, 0.0, bot + hh * 0.5, 0.0, 0.0, cs, z, c.r, c.g, c.b, 1.0])
-				cnt += 1
-	if cnt == 0:
-		return
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
+	if tiles.is_empty(): return
 	var bm := BoxMesh.new()
 	bm.size = Vector3.ONE
-	mm.mesh = bm
-	mm.instance_count = cnt
-	mm.buffer = buf
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	mat.roughness = 1.0
-	mmi.material_override = mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(mmi)
+	# Dither in world coordinates so neighboring terrain columns share a continuous grain.
+	var soil_shader := Shader.new()
+	soil_shader.code = """
+shader_type spatial;
+varying vec3 wp;
+void vertex(){wp=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz;}
+float speck(vec2 p){
+	vec3 q=fract(p.xyx*vec3(0.1031,0.1030,0.0973));
+	q+=dot(q,q.yzx+33.33);
+	return fract((q.x+q.y)*q.z);
+}
+void fragment(){
+	vec2 p=wp.xz+wp.y*vec2(0.7);
+	float fine=1.0-smoothstep(10.0,58.0,length(VERTEX));
+	float fleck=speck(floor(p*9.0));
+	float patch=speck(floor(p*1.6));
+	float k=1.0+(patch-0.5)*0.14+fine*((fleck-0.5)*0.29+step(0.956,fleck)*0.21);
+	ALBEDO=pow(COLOR.rgb,vec3(2.2))*k;
+	ROUGHNESS=1.0;
+}
+"""
+	var ground_material := ShaderMaterial.new()
+	ground_material.shader=soil_shader
+	# Keep the original transforms and colours. Only submit tiles inside the frustum.
+	for buf_data in tiles.values():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = bm
+		mm.instance_count = buf_data.size() >> 4
+		mm.buffer = buf_data
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = ground_material
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mmi)
 
 func free_at(x:float, z:float, rad:float, feet:float) -> bool:
 	for o in [Vector2(rad, 0), Vector2(-rad, 0), Vector2(0, rad), Vector2(0, -rad), Vector2.ZERO]:
@@ -787,7 +837,7 @@ func scatter_props() -> void:
 				continue
 			var s2 = r.randf_range(0.8, 1.6)
 			t2.append(Transform3D(Basis(Vector3.UP, r.randf() * TAU).scaled(Vector3(s2, s2, s2)), p))
-		multi(mesh, t2)
+		multi_regions(mesh,t2,320.0)
 	# distant ridges for a horizon
 	var acc = Vox.Acc.new()
 	for i in 70:
@@ -808,6 +858,15 @@ func scatter_props() -> void:
 			Vox.box(em, Vector3(cos(a) * d, terr_at(cos(a) * d, sin(a) * d) + 0.02, sin(a) * d), Vector3(r.randf_range(2, 12), 0.05, r.randf_range(0.6, 2)), 0xff5a1f)
 		root.add_child(Vox.mi([null, Vox.to_mesh(em)]))
 
+# Keep instanced foliage local so the camera can cull whole groves behind it.
+func multi_regions(meshes:Array,tfs:Array,span:float=108.0) -> void:
+	var regions := {}
+	for xf in tfs:
+		var cell := Vector2i(floori(xf.origin.x/span),floori(xf.origin.z/span))
+		if not regions.has(cell): regions[cell]=[]
+		regions[cell].append(xf)
+	for batch in regions.values(): multi(meshes,batch)
+
 func multi(meshes:Array, tfs:Array) -> void:
 	for k in 2:
 		if meshes[k] == null or tfs.is_empty():
@@ -820,7 +879,10 @@ func multi(meshes:Array, tfs:Array) -> void:
 			mm.set_instance_transform(i, tfs[i])
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
-		mmi.material_override = Vox.ML if k == 0 else Vox.ME
+		if k == 0:
+			mmi.material_override = Vox.ML
+		else:
+			mmi.material_override = Vox.ME
 		root.add_child(mmi)
 
 # ------------------------------------------------------------------ people
@@ -848,9 +910,9 @@ func next_street(from:Vector3) -> Vector3:
 func ceil_at(x:float, z:float) -> int:
 	var gx = int(floor(x)) + goff
 	var gz = int(floor(z)) + goff
-	if gx < 0 or gx >= gw or gz < 0 or gz >= gw or ceil.is_empty():
+	if gx < 0 or gx >= gw or gz < 0 or gz >= gw or ceil_h.is_empty():
 		return 0
-	return ceil[gx + gz * gw]
+	return ceil_h[gx + gz * gw]
 
 ## A top-down picture of the town for the city map: roads, buildings, plaza.
 func build_map_tex() -> void:
@@ -871,9 +933,9 @@ func build_map_tex() -> void:
 				var hgt_v: int = grid[gx + gz * gw]
 				if hgt_v > 0:
 					c = Color("486478").lightened(clampf(hgt_v / 150.0, 0.0, 0.32))
-					if ceil[gx + gz * gw] > 0:
+					if ceil_h[gx + gz * gw] > 0:
 						c = Color("c49353")
-				elif ceil[gx + gz * gw] > 0:
+				elif ceil_h[gx + gz * gw] > 0:
 					c = Color("6d5339")
 				elif roadm[gx + gz * gw] != 0:
 					c = road
@@ -888,12 +950,323 @@ func street_far(min_d:float, max_d:float) -> Vector3:
 			return p
 	return rand_street()
 
+# ------------------------------------------------------------------ ambient life
+## A person doing something in place: drinking, dancing, sparring, reading, sitting on a throne...
+func act_npc(kind:String, p:Vector3, yaw:float, act:String, opts:Dictionary) -> Dictionary:
+	var n = add_npc(kind, p, opts)
+	n.act = act
+	n.yaw = yaw
+	n.tgt = p
+	n.node.rotation.y = yaw
+	if act in ["drink", "bar"]:
+		var cup := MeshInstance3D.new()
+		var cm := BoxMesh.new()
+		cm.size = Vector3(0.08, 0.13, 0.08)
+		cup.mesh = cm
+		cup.material_override = Vox.glow([0x6ff0ff, 0xffb04a, 0x7dff6a, 0xff5ad0][r.randi_range(0, 3)], 1.2)
+		cup.position = Vox.FIST + Vector3(0, -0.02, 0.06)
+		Vox.hand(n.node).add_child(cup)
+	if act == "read":
+		var book := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.24, 0.04, 0.18)
+		book.mesh = bm
+		book.material_override = Vox.tint([0x8a3a2a, 0x2a4a7a, 0x3a6a3a][r.randi_range(0, 2)])
+		book.position = Vox.FIST + Vector3(-0.1, -0.03, 0.1)
+		Vox.hand(n.node).add_child(book)
+	return n
+
+## Height offset for acts done sitting down (seat top ~0.48 m) or cross-legged on the floor,
+## scaled with the body so small and tall species both land on the seat.
+func act_y(act:String, sc:float = 1.0) -> float:
+	match act:
+		"drink", "sit", "throne": return 0.48 - Vox.HIP_Y * sc
+		"meditate": return 0.15 - Vox.HIP_Y * sc
+	return 0.0
+
+func act_pose(n:Dictionary, p:Dictionary, dme:float) -> void:
+	var t: float = main.game_t + float(n.seed) * 3.1
+	match n.act:
+		"drink", "sit", "throne":
+			Anim.seated(p)
+			p.eR = -0.6
+			p.eL = -0.6
+			if n.act == "throne":
+				p.sR = -0.55
+				p.sL = -0.55
+				p.eR = -1.0
+				p.eL = -1.0
+				p.nx = -0.05
+			elif n.act == "drink":
+				var sip := smoothstep(0.55, 0.85, sin(t * 0.7))
+				p.sR = lerpf(-0.9, -1.95, sip)
+				p.eR = lerpf(-0.6, -1.85, sip)
+				p.nx = lerpf(0.0, -0.22, sip)
+			# laughing / talking with the table
+			var laugh := smoothstep(0.7, 0.95, sin(t * 0.37 + 1.0))
+			p.tx += laugh * 0.12 * (0.5 + 0.5 * sin(t * 14.0))
+			p.ny = sin(t * 0.5) * 0.35
+			p.sL -= laugh * 0.3
+		"bar":
+			p.tx = 0.14
+			p.sL = -0.75
+			p.eL = -1.25
+			var sip2 := smoothstep(0.6, 0.9, sin(t * 0.6))
+			p.sR = lerpf(-0.3, -1.95, sip2)
+			p.eR = lerpf(-0.4, -1.85, sip2)
+			p.nx = lerpf(0.0, -0.22, sip2)
+			p.hR = 0.1
+			p.kR = 0.25
+		"dance":
+			var beat := t * 4.2
+			p.bob = -0.05 - 0.05 * absf(sin(beat))
+			p.ty = sin(beat * 0.5) * 0.45
+			p.tz = sin(beat * 0.5) * 0.08
+			p.sR = -2.3 + sin(beat) * 0.6 if int(float(n.seed) * 3) % 2 == 0 else -0.6 + sin(beat) * 0.5
+			p.sL = -2.3 - sin(beat) * 0.6
+			p.eR = -0.6
+			p.eL = -0.6
+			p.zR = 0.3
+			p.zL = 0.3
+			p.kR = 0.25 + 0.25 * maxf(0.0, sin(beat))
+			p.kL = 0.25 + 0.25 * maxf(0.0, -sin(beat))
+			p.hR = -0.15 * maxf(0.0, sin(beat))
+			p.hL = -0.15 * maxf(0.0, -sin(beat))
+			p.nx = sin(beat) * 0.12
+		"chat":
+			var beat2 := t * 2.2
+			var g := smoothstep(-0.2, 0.6, sin(beat2 * 0.31))
+			p.sR -= g * (0.5 + sin(beat2) * 0.25)
+			p.eR -= g * 0.9
+			p.sL -= (1.0 - g) * 0.15
+			p.nx = sin(beat2 * 0.8) * 0.06
+			p.ny = sin(beat2 * 0.23) * 0.3
+			var laugh2 := smoothstep(0.85, 1.0, sin(t * 0.29))
+			p.tx += laugh2 * 0.1 * (0.5 + 0.5 * sin(t * 14.0))
+		"spar":
+			# partners are offset half a cycle: one attacks while the other blocks
+			var cyc := fmod(t * 0.85, 2.0)
+			if cyc < 1.0:
+				Anim.swing(p, cyc, 1.0 if int(cyc * 7.0) % 2 == 0 else -1.0, false)
+			else:
+				Anim.block(p)
+			p.kR += 0.25
+			p.kL += 0.25
+			p.bob = -0.06
+		"kata":
+			var cyc2 := fmod(t * 0.7, 1.6)
+			if cyc2 < 1.0:
+				Anim.swing(p, cyc2, 1.0 if int(t * 0.7 / 1.6) % 2 == 0 else -1.0, int(t) % 3 == 0)
+			else:
+				Anim.block(p)
+		"meditate":
+			p.hR = -1.45
+			p.hL = -1.45
+			p.kR = 2.5
+			p.kL = 2.5
+			p.sR = -0.35
+			p.sL = -0.35
+			p.eR = -0.7
+			p.eL = -0.7
+			p.zR = 0.3
+			p.zL = 0.3
+			p.nx = 0.12
+			p.tx = 0.04 + sin(t * 0.8) * 0.015
+		"read":
+			p.sR = -0.75
+			p.sL = -0.75
+			p.eR = -1.15
+			p.eL = -1.15
+			p.zR = -0.15
+			p.zL = -0.15
+			p.nx = 0.28
+		"stand":
+			p.sR = 0.05
+			p.sL = 0.05
+			p.nx = 0.02
+	# turn the head toward the player when they come close
+	if dme < 4.0 and n.act not in ["spar", "kata", "dance"]:
+		var to_me: Vector3 = mp - n.pos
+		p.ny = clampf(angle_difference(n.yaw, atan2(to_me.x, to_me.z)), -0.7, 0.7)
+
+## Pack a cantina: people at every table, a row at the bar, a few dancing by the jukebox.
+func fill_cantina(room:Dictionary) -> void:
+	var w: float = room.w
+	var d: float = room.d
+	var styled: bool = room.has("style")
+	var tw = room.to_w
+	var face: Vector3 = room.face
+	var cz: float = d / 2 - 4.2 if styled else d / 2 - 3.4
+	if styled:
+		for k in 4:
+			var tc := Vector3(-w / 2 + 4 + (k % 2) * (w - 8), 0, -d / 2 + 4 + (k / 2) * 6)
+			var seats := r.randi_range(2, 3)
+			for j in seats:
+				var a := j * TAU / 3.0 + k
+				var lp: Vector3 = tc + Vector3(cos(a) * 1.5, 0, sin(a) * 1.5)
+				var wp: Vector3 = tw.call(lp)
+				var wc: Vector3 = tw.call(tc)
+				act_npc("patron", wp, atan2(wc.x - wp.x, wc.z - wp.z), "drink", {})
+	# at the bar
+	for j in 4:
+		if r.randf() < 0.2:
+			continue
+		var bp: Vector3 = tw.call(Vector3(-3.0 + j * 2.0, 0, cz - 0.95))
+		act_npc("patron", bp, atan2(-face.x, -face.z), "drink" if styled else "bar", {})
+	# dancers
+	var dc := Vector3(0, 0, -2.5 if styled else -1.0)
+	for j in r.randi_range(2, 4):
+		var a2 := j * TAU / 4.0 + r.randf() * 0.5
+		var dp: Vector3 = tw.call(dc + Vector3(cos(a2) * 1.3, 0, sin(a2) * 1.3))
+		act_npc("patron", dp, r.randf() * TAU, "dance", {})
+
+## Faction members throughout the sanctuary's three floors, and its leaders on the top floor.
+var ascension := {}
+func spawn_sanctuary() -> void:
+	var fac: String = se.hub
+	var f: Dictionary = D.FAC[fac]
+	var X: Array = InteriorGen.SANCT_X
+	var ruler: bool = Game.s.get("leader", "") == fac
+	var robe = func(): return {"robed": true, "shirt": f.robe if r.randf() < 0.7 else f.robe2, "role": fac}
+	# floor 1: the Hall of Trials
+	var X0: float = X[0]
+	for c in [Vector3(-4, 0, -7), Vector3(4, 0, -7), Vector3(-4, 0, 1), Vector3(4, 0, 1)]:
+		for side in [-1.0, 1.0]:
+			var o: Dictionary = robe.call()
+			o.blade = f.col
+			var sp: Vector3 = Vector3(X0, 0, -3) + c + Vector3(side * 1.15, 0, 0)
+			var n = act_npc("patron", sp, -side * PI / 2, "spar", o)
+			n.seed = 1.0 if side > 0 else 1.0 + 0.379   # half a sparring cycle apart
+	for i in 6:
+		var o2: Dictionary = robe.call()
+		o2.blade = f.col
+		var dp := Vector3(X0 - 20.0 + (i % 2) * 40.0, 0, -14.0 + (i / 2) * 8.0)
+		act_npc("patron", dp + Vector3(1.6 * (1 if i % 2 == 0 else -1), 0, 0), PI / 2 * (-1 if i % 2 == 0 else 1), "kata", o2)
+	act_npc("patron", Vector3(X0, 0, -15), 0.0, "stand", {"robed": true, "shirt": f.robe2, "name": "Trainmaster", "role": fac})
+	for k in 4:
+		if r.randf() < 0.3:
+			continue
+		act_npc("patron", Vector3(X0 - 12.0 + k * 8.0 + r.randf_range(-0.8, 0.8), 0, 12.35), PI, "sit", robe.call())
+	if slice_due(): await next_slice()
+	# floor 2: the Commons
+	var X1: float = X[1]
+	for k2 in 2:
+		var tz: float = -12.0 + k2 * 9.0
+		for sx in [-1.0, 1.0]:
+			for side2 in [-1.0, 1.0]:
+				for c2 in 3:
+					if r.randf() < 0.35:
+						continue
+					var p2 := Vector3(X1 + sx * 11.0 - 2.5 + c2 * 2.5, 0, tz + side2 * 1.5)
+					act_npc("patron", p2, 0.0 if side2 < 0 else PI, "sit", robe.call())
+	for m in 6:
+		var a := m * TAU / 6.0
+		var mpos := Vector3(X1 + cos(a) * 4.7, 0, sin(a) * 4.7)
+		act_npc("patron", mpos, atan2(-cos(a), -sin(a)), "meditate", robe.call())
+	for k3 in 4:
+		var sx3: float = -1.0 if k3 % 2 == 0 else 1.0
+		var rz: float = -16.0 + k3 * 6.0
+		act_npc("patron", Vector3(X1 + sx3 * 21.6, 0, rz), PI / 2 * sx3, "read", robe.call())
+	for k4 in 4:
+		var wp := Vector3(X1 - 16.0 + k4 * 10.0, 0, 8.0)
+		var wn = add_npc("adept", wp, robe.call())
+		wn.tgt = wp
+	for k5 in 3:
+		var gc := Vector3(X1 + r.randf_range(-14, 14), 0, r.randf_range(5, 12))
+		for j in 2:
+			var gp := gc + Vector3(-0.9 + j * 1.8, 0, 0)
+			act_npc("patron", gp, PI / 2 * (1 if j == 0 else -1), "chat", robe.call())
+	if slice_due(): await next_slice()
+	# floor 3: the leaders
+	var X2: float = X[2]
+	var names: Array = D.LEADERS[fac]
+	if fac == "lumen":
+		for i in 5:
+			var a2 := PI * (0.15 + 0.7 * i / 4.0)
+			var lp := Vector3(X2 - cos(a2) * 7.5, 1.22, -16.0 - sin(a2) * 2.5 + 0.15)
+			var ln = act_npc("leader", lp, 0.0, "throne", {"robed": true, "shirt": 0xf4e8c0 if i != 2 else 0xffffff, "name": names[(i + 2) % 5] if i != 2 else names[0], "sp": D.SPECIES[[0, 3, 0, 6, 9][i]]})
+			ln.leader = true
+			ln.node.scale = Vector3.ONE * 1.1
+	elif not ruler:
+		var vn = act_npc("leader", Vector3(X2, 1.22, -18.35), 0.0, "throne", {"robed": true, "shirt": 0x8a1a2a, "name": names[0], "sp": D.SPECIES[2], "blade": 0xff2040})
+		vn.leader = true
+		vn.node.scale = Vector3.ONE * 1.3
+	if ruler:
+		props_i.append({"pos": Vector3(X2, 0, -11.0), "id": "rule", "txt": "Address your faction", "shop": ""})
+	for sx4 in [-1.0, 1.0]:
+		for k6 in 3:
+			var gp2 := Vector3(X2 + sx4 * 4.5, 0, -9.0 + k6 * 6.0)
+			var o3: Dictionary = robe.call()
+			o3.blade = f.col
+			o3.name = "Honour guard"
+			act_npc("patron", gp2, -sx4 * PI / 2, "stand", o3)
+
+## The Trial of Ascension: beat the faction's champion (Lumen) or its ruler (Umbral) in the top hall.
+func start_ascension(fac:String) -> void:
+	var X2: float = InteriorGen.SANCT_X[2]
+	var foe_name := "Seraphine, Warden of Trials"
+	var col := 0xffffff
+	var p := Vector3(X2, 0, -8)
+	if fac == "umbral":
+		foe_name = D.LEADERS.umbral[0]
+		col = 0xff2040
+		for n in npcs:
+			if n.get("leader", false):
+				n.dead = true
+				n.dead_t = 0.0
+				n.node.visible = false
+		p = Vector3(X2, 0, -9)
+	var foe = add_npc("foe", p, {"name": foe_name, "hp": 480.0 if fac == "umbral" else 400.0, "hostile": true, "bar": true,
+		"blade": col, "robed": true, "shirt": 0x8a1a2a if fac == "umbral" else 0xf4f0e8, "sp": D.SPECIES[2] if fac == "umbral" else D.SPECIES[0]})
+	foe.tgt = p
+	foe.home = p
+	ascension = {"foe": foe, "fac": fac}
+	main.ui.toast("The Trial of Ascension has begun!", "w")
+	Sfx.play("quest")
+
+## Losing the trial is not death: the champion stands down and you may try again.
+func fail_ascension() -> void:
+	var foe = ascension.foe
+	var fac: String = ascension.fac
+	ascension = {}
+	Game.s.hp = 40.0
+	foe.dead = true
+	foe.node.visible = false
+	for n in npcs:
+		if n.get("leader", false):
+			n.dead = false
+			n.node.visible = true
+	var f: Dictionary = D.FAC[fac]
+	var line := "Not yet, little star. Heal, train in the Hall of Trials, and come back." if fac == "lumen" else "On your knees. Good. Crawl back when you are worth killing."
+	main.ui.cutscene([{"who": "Seraphine" if fac == "lumen" else D.LEADERS.umbral[0], "col": f.col, "text": line}], fac)
+
+func check_ascension() -> void:
+	if ascension.is_empty():
+		return
+	var foe = ascension.foe
+	if foe.dead:
+		var fac: String = ascension.fac
+		ascension = {}
+		Game.ascend(fac)
+		var f: Dictionary = D.FAC[fac]
+		var lines: Array
+		if fac == "lumen":
+			lines = [{"who": "Seraphine", "col": 0xffffff, "text": "I yield. You fight like the dawn itself."},
+				{"who": D.LEADERS.lumen[0], "col": f.col, "text": "Rise, First Luminary. The council's seat at the centre is yours, and the war table answers to you."}]
+		else:
+			lines = [{"who": "Honour guard", "col": f.col, "text": "Vharruk has fallen. The throne is empty."},
+				{"who": "Honour guard", "col": f.col, "text": "Ambition is the only law, Sovereign. The Covenant kneels. Command us."}]
+		main.ui.cutscene(lines, fac)
+		props_i.append({"pos": Vector3(InteriorGen.SANCT_X[2], 0, -11.0), "id": "rule", "txt": "Address your faction", "shop": ""})
+
 func add_npc(kind:String, p:Vector3, opts:Dictionary = {}) -> Dictionary:
 	var sp_: Dictionary = opts.get("sp", D.SPECIES[r.randi_range(0, D.SPECIES.size() - 1)])
 	var skin: int = sp_.col[r.randi_range(0, sp_.col.size() - 1)]
 	var shirt: int = opts.get("shirt", D.SHIRT[r.randi_range(0, D.SHIRT.size() - 1)])
 	var pants: int = opts.get("pants", D.PANTS[r.randi_range(0, D.PANTS.size() - 1)])
-	var node = Vox.npc(sp_, skin, shirt, pants, opts.get("robed", false))
+	# uniformed roles wear a fixed cut; townsfolk get whatever their hash picks
+	var style: String = opts.get("style", {"guard": "jumpsuit", "foe": ["jacket", "vest", "jumpsuit"][r.randi_range(0, 2)], "keeper": ""}.get(kind, ""))
+	var node = Vox.npc(sp_, skin, shirt, pants, opts.get("robed", false), style)
 	var sc2: float = r.randf_range(sp_.s[0], sp_.s[1])
 	node.scale = Vector3.ONE * sc2
 	# hoods only fit human-shaped heads; other species wear their robes hood-down
@@ -927,7 +1300,7 @@ func add_npc(kind:String, p:Vector3, opts:Dictionary = {}) -> Dictionary:
 		lb.font = Game.pixel_font(true)
 		lb.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 		lb.pixel_size = 0.005
-		lb.visibility_range_begin = 1.35
+		lb.visibility_range_begin = 2.8
 		lb.visibility_range_end = 16
 		lb.visibility_range_end_margin = 2
 		lb.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
@@ -966,12 +1339,13 @@ func spawn_traffic() -> void:
 		var paint: int = [0xe04a4a, 0x3a7bd5, 0x2fae6a, 0xf2c14e, 0xe8e8e8, 0x2b2f3a, 0xff8a3d, 0x8e5bd6][r.randi_range(0, 7)]
 		var node = Vox.skim_model(ids[r.randi_range(0, ids.size() - 1)], paint)
 		root.add_child(node)
-		# a driver
+		# a driver (none drawn inside the closed-top models: tinted glass hides them)
 		var drv = Vox.npc(D.SPECIES[r.randi_range(0, D.SPECIES.size() - 1)], 0xc68a5f, paint, 0x2b3245, false)
 		var dp = Anim.base()
 		Anim.seated(dp)
 		Anim.apply(drv, dp, 0.0, 0.0, true)
 		drv.position = node.get_meta("seat") - Vector3(0, Vox.HIP_Y - 0.15, 0)
+		drv.visible = not node.get_meta("closed", false)
 		node.get_meta("body").add_child(drv)
 		traffic.append({"node": node, "a": a, "b": b, "t": r.randf(), "spd": r.randf_range(10, 18), "v": 0.0, "yaw": 0.0, "ph": r.randf() * TAU})
 
@@ -994,11 +1368,16 @@ func update_traffic(dt:float) -> void:
 		if c.t >= 1.0:
 			var nb: Array = street_adj[c.b]
 			var nxt: int = c.a
-			if nb.size() > 1:
-				while nxt == c.a:
-					nxt = nb[randi() % nb.size()]
-			elif nb.size() == 1:
-				nxt = nb[0]
+			# pick any other street out of this junction (never a re-roll loop: a junction whose
+			# only links lead back where we came from used to spin here forever and freeze the game)
+			var ways: Array = []
+			for w in nb:
+				if int(w) != c.a and int(w) != c.b and not ways.has(w):
+					ways.append(w)
+			if not ways.is_empty():
+				nxt = int(ways[randi() % ways.size()])
+			elif not nb.is_empty():
+				nxt = int(nb[0])
 			c.a = c.b
 			c.b = nxt
 			c.t = 0.0
@@ -1022,6 +1401,9 @@ func street_near(rad:float) -> Vector3:
 	return rand_street()
 
 func spawn_people() -> void:
+	if se.kind == "sanctuary":
+		await spawn_sanctuary()
+		return
 	# a shopkeeper behind every counter
 	for room in shop_rooms:
 		if slice_due(): await next_slice()
@@ -1042,7 +1424,22 @@ func spawn_people() -> void:
 				continue
 			var cu = add_npc("patron", bp)
 			cu.yaw = r.randf() * TAU
-	var counts = {"village": 12, "city": 30, "capital": 28, "core": 44, "station": 16, "freighter": 6, "deck": 0}
+		if room.kind == "cantina":
+			fill_cantina(room)
+	# townsfolk: busy streets, plus groups chatting around the plaza
+	var counts = {"village": 22, "city": 64, "capital": 64, "core": 84, "station": 30, "freighter": 8, "deck": 0}
+	var groups: int = {"village": 3, "city": 7, "capital": 8, "core": 10, "station": 4}.get(se.kind, 0)
+	for gi in groups:
+		var gc := Vector3(plaza.x, 0, plaza.y) + Vector3(r.randf_range(-1, 1), 0, r.randf_range(-1, 1)).normalized() * r.randf_range(8.0, 26.0)
+		if hgt(gc.x, gc.z) != 0:
+			continue
+		var gn := r.randi_range(2, 3)
+		for j in gn:
+			var a := j * TAU / gn + r.randf() * 0.4
+			var gp := gc + Vector3(cos(a), 0, sin(a)) * 0.9
+			if hgt(gp.x, gp.z) != 0:
+				continue
+			act_npc("patron", gp, atan2(gc.x - gp.x, gc.z - gp.z), "chat", {})
 	for i in counts.get(se.kind, 20):
 		if slice_due(): await next_slice()
 		var n = add_npc("civ", rand_street())
@@ -1081,8 +1478,10 @@ func spawn_people() -> void:
 		lab.font_size = 64
 		lab.font = Game.pixel_font(true)
 		lab.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-		lab.pixel_size = 0.006
-		lab.outline_size = 10
+		lab.pixel_size = 0.004
+		lab.visibility_range_begin = 3.2
+		lab.visibility_range_begin_margin = 0.64
+		lab.outline_size = 8
 		lab.no_depth_test = false
 		lab.visibility_range_end = 38.0
 		lab.visibility_range_end_margin = 6.0
@@ -1102,7 +1501,10 @@ func spawn_people() -> void:
 		lab2.font_size = 64
 		lab2.font = Game.pixel_font(true)
 		lab2.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-		lab2.pixel_size = 0.006
+		lab2.pixel_size = 0.004
+		lab2.visibility_range_begin = 3.2
+		lab2.visibility_range_begin_margin = 0.64
+		lab2.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		lab2.visibility_range_end = 38
 		lab2.outline_size = 10
 		lab2.text = "?\nYOUR JOB"
@@ -1241,9 +1643,23 @@ func build_objective() -> void:
 				var o = {"hostile": true, "bar": true, "hp": 45.0}
 				match q.t:
 					"clear":
-						o.sp = D.SPECIES[1]
-						o.name = "Vermin"
-						o.shirt = 0x5a6a3a
+						if q.has("campaign"):
+							# the enemy faction's garrison: armoured troopers and robed adepts
+							var gf: Dictionary = D.FAC[Game.enemy_of(str(Game.s.get("leader", "")))]
+							o.name = "Garrison trooper" if i % 2 == 0 else "Garrison adept"
+							o.shirt = gf.robe if i % 2 else 0x3a3f4a
+							o.robed = i % 2 == 1
+							o.hp = 70.0
+							if i % 2 == 0:
+								o.helm = "trhelm"
+								o.ranged = true
+								o.gun = true
+							else:
+								o.blade = gf.col
+						else:
+							o.sp = D.SPECIES[1]
+							o.name = "Vermin"
+							o.shirt = 0x5a6a3a
 					"rescue":
 						o.name = "Thug"
 						o.shirt = 0x3a3a3a
@@ -1377,13 +1793,13 @@ func check_objective() -> void:
 		if alive == 0:
 			q.state = "return"
 			match q.t:
-				"hit": Game.crime("murder", 2)
-				"jailbreak": Game.crime("a jailbreak", 2)
+				"hit": job_crime("murder", 2)
+				"jailbreak": job_crime("a jailbreak", 2)
 			if objective.captive != null:
 				pop("Thank you!", objective.captive.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
 				objective.captive.kind = "civ"
 				objective.captive.tgt = rand_street()
-			main.ui.toast("Done! Return to the job giver for your reward.", "g")
+			if not q.get("auto",false): main.ui.toast("Done! Return to the job giver for your reward.", "g")
 			objective = null
 			Game.changed.emit()
 
@@ -1606,6 +2022,36 @@ func skim_lineup() -> void:
 		node.add_child(lab)
 		lineup_nodes.append(node)
 
+## Cheat: stand the hero and one of every species in a row in front of you, facing you.
+func people_lineup() -> void:
+	for n in lineup_nodes:
+		if is_instance_valid(n):
+			n.queue_free()
+	lineup_nodes.clear()
+	var fwd: Vector3 = cam_fwd()
+	var right := Vector3(-fwd.z, 0, fwd.x)
+	var models := []
+	models.append(["You", Vox.hero(Game.s.get("look", {}))])
+	for sp in D.SPECIES:
+		models.append([sp.n, Vox.npc(sp, sp.col[0], D.SHIRT[models.size() % D.SHIRT.size()], D.PANTS[models.size() % D.PANTS.size()], false)])
+	models.append(["Adept", Vox.npc(D.SPECIES[0], 0xc68a5f, 0xeeeae0, 0x2b3245, true)])
+	for i in models.size():
+		var node: Node3D = models[i][1]
+		root.add_child(node)
+		var p: Vector3 = mp + fwd * 5.0 + right * (float(i) - (models.size() - 1) / 2.0) * 1.05
+		node.position = Vector3(p.x, ground_at(p.x, p.z), p.z)
+		node.rotation.y = atan2(-fwd.x, -fwd.z)
+		Anim.apply(node, Anim.base(), 0.0, 0.0, true)
+		var lab := Label3D.new()
+		lab.text = str(models[i][0]).to_upper()
+		lab.font = Game.pixel_font(true)
+		lab.font_size = 32
+		lab.pixel_size = 0.006
+		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lab.position = Vector3(0, 2.15, 0)
+		node.add_child(lab)
+		lineup_nodes.append(node)
+
 func spawn_car() -> void:
 	if car != null and is_instance_valid(car):
 		car.queue_free()
@@ -1618,6 +2064,10 @@ func spawn_car() -> void:
 	car_spd = 0.0
 	car_boost = 0.0
 	car_h = 1.2
+	car_hv = 0.0
+	car_tilt = Vector2.ZERO
+	car_pitch = 0.0
+	car_pitch_v = 0.0
 	car.position = car_p + Vector3(0, car_h, 0)
 	car.rotation.y = car_yaw
 	Vox.skim_thrust(car, 0, 0, 0)
@@ -1747,7 +2197,7 @@ func foot_target() -> Array:
 		if pd.has("term") and within_use_range(pd.term, 2.6):
 			return ["term", pd, "Ship terminal (ships, upgrades, fuel, repairs)"]
 	for pr in props_i:
-		if within_use_range(pr.pos, 1.9):
+		if within_use_range(pr.pos, float(pr.get("r", 1.9))) and not (pr.id == "audience" and (not ascension.is_empty() or (se != null and str(Game.s.get("leader", "")) == str(se.get("hub", ""))))):
 			return ["prop", pr, pr.txt]
 	if is_instance_valid(ship) and within_use_range(sp, float(ship.get_meta("len")) * 0.6 + 6.0):
 		return ["ship", ship, "Board your ship"]
@@ -1758,7 +2208,7 @@ func foot_target() -> Array:
 			continue
 		if within_use_range(n.pos, nearest):
 			nearest = Vector2(n.pos.x - mp.x, n.pos.z - mp.z).length()
-			target = ["npc", n, "Talk to " + n.name if n.kind in ["giver", "patient", "keeper"] else "Chat"]
+			target = ["npc", n, "Talk to " + n.name if n.kind in ["giver", "patient", "keeper", "leader"] else "Chat"]
 	nearest += 0.6
 	for door in doors:
 		if within_use_range(door.pos, nearest):
@@ -1799,24 +2249,23 @@ func interact() -> void:
 			main.ui.toast("Return to "+D.FAC[q.fac].cap if q.get("temple",false) else "Got the %s! Return to the job giver." % q.item, "g")
 			Game.save()
 			if q.t == "steal":
-				Game.crime("theft", 1)
-				alert_guards()
+				job_crime("theft", 1)
 			Game.changed.emit()
 		"objdoor":
 			var q2 = Game.s.quest
 			objective = null
 			q2.state = "return"
+			var seen := witnessed()
 			if q2.t == "extort":
 				pop("Fine! Take it!", mp + Vector3(0, 2.5, 2), Color(1, 0.5, 0.5))
-				Game.crime("extortion", 1)
+				job_crime("extortion", 1)
 			elif q2.t == "frame":
 				pop("...", mp + Vector3(0, 2.5, 2), Color(1, 1, 1))
-				Game.crime("planting evidence", 1)
+				job_crime("planting evidence", 1)
 			else:
 				boom(mp + Vector3(0, 1, 4), 3.0)
-				Game.crime("sabotage", 2)
-			alert_guards()
-			main.ui.toast("Done. Get back to the job giver before the guards catch you!", "w")
+				job_crime("sabotage", 2)
+			main.ui.toast("Done. Get back to the job giver before the guards catch you!" if seen else "Done. Slip back to the job giver.", "w")
 			Game.changed.emit()
 		"npc":
 			talk(best)
@@ -1855,6 +2304,39 @@ func use_prop(pr:Dictionary) -> void:
 				Sfx.play("coin")
 			else:
 				main.ui.toast("The bartender wants 5 cr.", "w")
+		"sanctum":
+			main.enter_sanctuary(se, mp)
+		"lift":
+			var here: int = int(pr.get("floor", 0))
+			var opts := []
+			for fl in 3:
+				var dest: int = fl
+				if dest == here:
+					continue
+				var label: String = InteriorGen.SANCT_NAMES[dest] if (dest < 2 or se.hub == "lumen") else "Throne room"
+				opts.append({"t": "Floor %d · %s" % [dest + 1, label], "fn": func(): lift_to(dest)})
+			opts.append({"t": "Down to the street", "fn": func(): main.leave_sanctuary()})
+			main.ui.choice("Lift", "Where to?", opts)
+		"audience":
+			var who := ""
+			for n2 in npcs:
+				if n2.get("leader", false) and not n2.dead:
+					who = n2.name
+					if se.hub == "lumen" and n2.name == D.LEADERS.lumen[0]:
+						break
+			if who == "":
+				main.ui.open_war()
+			else:
+				main.ui.leader_talk(se.hub, who)
+		"war":
+			if Game.is_leader() and Game.s.leader == se.hub:
+				main.ui.open_war()
+			else:
+				main.ui.toast("Markers for every system in the war. Only the faction's leader may move them.", "n")
+		"rule":
+			var lines2: Array = D.RULER_LINES[se.hub]
+			main.ui.toast(lines2[randi() % lines2.size()], "g")
+			main.ui.open_war()
 		"seat":
 			sitting = true
 			mp = Vector3(pr.pos.x, mp.y, pr.pos.z)
@@ -1928,6 +2410,13 @@ func talk(n:Dictionary) -> void:
 		main.ui.open_shop(n.role if n.role != "yard" else "ship", se)
 		Sfx.play("door")
 		return
+	if n.kind == "leader":
+		main.ui.leader_talk(se.hub, n.name)
+		return
+	if n.kind == "patron" and str(n.get("role", "")) in ["lumen", "umbral"]:
+		var lines: Array = D.RULER_LINES[n.role] if Game.s.get("leader", "") == n.role else D.MEMBER_LINES[n.role]
+		pop(lines[randi() % lines.size()], n.pos + Vector3(0, 2.4, 0), D.col(D.FAC[n.role].col).lightened(0.4))
+		return
 	if n.kind == "patron":
 		pop(D.LINES[randi() % D.LINES.size()].replace("{p}", Game.planet_of(se).name).replace("{c}", se.name).replace("{g}", D.GOODS[randi() % D.GOODS.size()].n.to_lower()).replace("{s}", D.SHIPS[randi() % D.SHIPS.size()].n), n.pos + Vector3(0, 2.4, 0), Color(1, 1, 1))
 		return
@@ -2000,10 +2489,27 @@ func talk(n:Dictionary) -> void:
 
 func alert_guards() -> void:
 	for n in npcs:
-		if n.kind == "guard" and not n.dead:
+		if n.kind == "guard" and not n.dead and n.pos.distance_to(mp) < WITNESS_R * 1.6:
 			n.hostile = true
 			if n.label:
 				update_bar(n)
+
+const WITNESS_R := 30.0
+
+## Is a guard close enough to see what you just did?
+func witnessed() -> bool:
+	for n in npcs:
+		if n.kind == "guard" and not n.dead and n.pos.distance_to(mp) < WITNESS_R:
+			return true
+	return false
+
+## Crimes committed for a job only count if a guard saw them.
+func job_crime(what:String, lvl:int) -> void:
+	if witnessed():
+		Game.crime(what, lvl)
+		alert_guards()
+	else:
+		main.ui.toast("Clean work. Nobody saw a thing.", "g")
 
 # ------------------------------------------------------------------ weapons and combat
 func owned() -> Array:
@@ -2156,7 +2662,7 @@ func muzzle_of(w, fallback:Vector3) -> Vector3:
 		return fallback
 	return w.global_transform * (w.get_meta("muzzle", Vector3.ZERO) as Vector3)
 
-func spawn_bolt(o:Vector3, v:Vector3, owner:String, dmg:float, c:int) -> void:
+func spawn_bolt(o:Vector3, v:Vector3, by:String, dmg:float, c:int) -> void:
 	var m := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.08, 0.08, 0.9)
@@ -2165,7 +2671,7 @@ func spawn_bolt(o:Vector3, v:Vector3, owner:String, dmg:float, c:int) -> void:
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(m)
 	m.global_transform = Transform3D(Space_bfwd(v.normalized()), o)
-	bolts.append({"node": m, "pos": o, "vel": v, "life": 1.4, "owner": owner, "dmg": dmg})
+	bolts.append({"node": m, "pos": o, "vel": v, "life": 1.4, "owner": by, "dmg": dmg})
 
 func swing() -> void:
 	combo = (combo % 3) + 1 if combo_t > 0.0 else 1
@@ -2192,6 +2698,13 @@ func swing_strike() -> void:
 		if d < 2.8 and (d < 0.8 or Vector2(to.x, to.z).normalized().dot(Vector2(f.x, f.z)) > cos(deg_to_rad(75.0))):
 			hit_npc(n, dmg, f)
 
+## True while job enemies are attacking you nearby (stray hits on bystanders aren't a crime then).
+func in_fight() -> bool:
+	for n in npcs:
+		if not n.dead and n.hostile and n.kind in ["foe", "adept", "guard"] and n.pos.distance_to(mp) < 25.0:
+			return true
+	return false
+
 func block_press() -> void:
 	block_t = 0.25
 
@@ -2199,8 +2712,11 @@ func hit_npc(n:Dictionary, dmg:float, push:Vector3) -> void:
 	if n.dead:
 		return
 	if n.kind in ["civ", "giver", "patient", "captive"]:
-		Game.crime("assault", 1)
-		alert_guards()
+		if n.kind == "captive" or n.get("mine", false) or (objective != null and objective.get("npc", null) == n):
+			return
+		if not in_fight() and witnessed():
+			Game.crime("assault", 1)
+			alert_guards()
 		n.flee = 8.0
 		if n.kind == "giver":
 			return
@@ -2568,11 +3084,16 @@ func player_hurt(n:float, from:Vector3, melee:bool = false) -> void:
 		Sfx.play("clash", 0.6)
 		n *= 0.15
 	n *= Game.diff_in()
+	if Game.cheat("god"):
+		n = 0.0
 	Game.s.hp = float(Game.s.hp) - n
 	main.ui.flash_hit()
 	Sfx.play("hurt", 0.6)
 	set_expr(4, 1.0)
 	if float(Game.s.hp) <= 0.0:
+		if not ascension.is_empty():
+			fail_ascension()
+			return
 		Game.s.hp = 0.0
 		main.die("You were knocked out.")
 
@@ -2595,10 +3116,17 @@ func enter_car() -> void:
 	var tw := boarding_tween
 	tw.tween_property(me, "position", seat + Vector3(0, 0.6, 0), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(me, "position", seat, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if car.get_meta("closed", false):
+		# under a roof or canopy: hide the body once seated so it can't clip through
+		tw.tween_callback(hide_in_car)
 	var pose = Anim.base()
 	Anim.seated(pose)
 	Anim.apply(me, pose, 0.0, 0.0, true)
 	Sfx.play("door")
+
+func hide_in_car() -> void:
+	if main.mode == "car" and me != null:
+		me.visible = false
 
 func exit_car() -> void:
 	if boarding_tween and boarding_tween.is_valid():
@@ -2612,6 +3140,7 @@ func exit_car() -> void:
 		mp = car_p - side * 2.5
 	mp.y = ground_at(mp.x, mp.z)
 	me.position = mp
+	me.visible = true
 	Anim.apply(me, Anim.base(), 0.0, 0.0, true)
 	main.set_mode("foot")
 
@@ -2619,6 +3148,11 @@ func exit_car() -> void:
 func update(dt:float) -> void:
 	if se == null:
 		return
+	# Auto-completion advances the campaign between frames, without a scene change.
+	# Also covers a resumed campaign or a quest received from the host.
+	var current = Game.s.get("quest")
+	if objective == null and current != null and current.has("campaign") and current.state == "go" and current.st == se.id and current.t in ["clear","duel"]:
+		build_objective()
 	day_night()
 	update_npcs(dt)
 	update_powers(dt)
@@ -2836,33 +3370,52 @@ func update_foot(dt:float) -> void:
 	update_foot_cam(dt)
 	foot_prompts()
 
+# Include shoulder offset and interpolation in the actual swept camera path.
+func camera_clearance(head:Vector3, target:Vector3) -> Vector3:
+	var ray := target-head
+	var length := ray.length()
+	if length < 0.01 or is_nan(length): return head
+	# The camera never sits more than a few metres behind you; a longer sweep means it is still
+	# gliding in from somewhere far off (a pad or ship view). Don't walk the grid for that.
+	if length > 30.0: return target
+	var dir := ray / length
+	# Sweep the width of the camera as well as its centre. A single ray can
+	# clear the grid while the near plane cuts through a projecting door jamb.
+	var edge := Vector3(dir.z,0,-dir.x).normalized()*0.41
+	var step_count := ceili(length / 0.16)
+	for i in range(1,step_count+1):
+		var along := length*i/step_count
+		var p := head+dir*along
+		var cl := ceil_at(p.x,p.z)
+		var barrier:=maxi(hgt(p.x,p.z),maxi(hgt(p.x+edge.x,p.z+edge.z),hgt(p.x-edge.x,p.z-edge.z)))
+		if barrier>p.y-0.12 or terr_at(p.x,p.z)>p.y-0.25 or in_ship(p.x,p.z,p.y) or (cl>0 and p.y>cl-0.38):
+			return head+dir*maxf(0.0,along-0.32)
+	return target
+
+var cam_follow = null
+
 func update_foot_cam(dt:float) -> void:
 	var head = mp + Vector3(0, 1.6, 0)
 	var back = Vector3(sin(cam_yaw) * cos(cam_pitch), -sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch))
 	var aiming: bool = aim_t > 0.0 or (hold_fire and Game.s.get("eq", "none") in ["pistol", "rifle", "scatter", "longshot"])
 	aim_cam = lerpf(aim_cam, 1.0 if aiming else 0.0, minf(1.0, dt * 8.0))
 	var dist = lerpf(4.6, 2.8, aim_cam)
-	var k := 0.5
-	while k < dist:
-		var p = head + back * k
-		var cl = ceil_at(mp.x, mp.z)
-		if hgt(p.x, p.z) > p.y or terr_at(p.x, p.z) > p.y - 0.3 or in_ship(p.x, p.z, p.y) or (cl > 0 and p.y > cl - 0.4):
-			dist = maxf(0.8, k - 0.4)
-			break
-		k += 0.25
-	var side = Vector3(cos(cam_yaw), 0, -sin(cam_yaw)) * lerpf(0.6, 0.95, aim_cam)
-	# tight spaces (ship corridors, a wall right behind you): shorten the shoulder offset, and if
-	# the camera would end up inside your head, switch to a first-person view instead
-	var tight: bool = dist < 1.6
-	if tight:
+	var side := Vector3(cos(cam_yaw),0,-sin(cam_yaw))*lerpf(0.6,0.95,aim_cam)
+	var cp := camera_clearance(head,head+back*dist+side)
+	if cp.distance_to(head)<1.6:
 		side *= 0.3
-	if me != null:
-		me.visible = dist > 1.05
-	var cp = head + back * dist + side
-	if dist <= 1.05:
-		cp = head + Vector3(0, 0.05, 0) - back * 0.15
-	cp.y = maxf(ground_at(cp.x, cp.z) + 0.5, cp.y)
-	main.cam.global_position = cp if snap_cam else main.cam.global_position.lerp(cp, minf(1.0, dt * 14.0))
+		cp = camera_clearance(head,head+back*dist+side)
+	cp.y=maxf(ground_at(cp.x,cp.z)+0.5,cp.y)
+	# Smooth from where the over-the-shoulder camera WAS, not from the real camera: in first
+	# person the real camera sits in your head, and easing out from there never got far enough
+	# to leave first person again (you stayed stuck in it after brushing a wall).
+	if not snap_cam and cam_follow != null and (cam_follow as Vector3).distance_to(head) < 30.0:
+		cp = (cam_follow as Vector3).lerp(cp,minf(1.0,dt*14.0))
+	cp = camera_clearance(head,cp)
+	cam_follow = cp
+	var third_person := cp.distance_to(head)>1.05
+	if me != null: me.visible=third_person
+	main.cam.global_position = cp if third_person else head+Vector3.UP*0.05
 	snap_cam = false
 	main.cam.look_at(head + side - back * 2.0, Vector3.UP)
 	if drunk_t > 0.0:
@@ -2889,6 +3442,14 @@ func update_npcs(dt:float) -> void:
 			continue
 		if n.kind == "guard" and wanted and not n.hostile:
 			n.hostile = true
+		elif n.kind == "guard" and not wanted and n.hostile and not n.get("foe_guard", false):
+			# fine paid or bounty cleared: stand down and go back to patrolling
+			n.hostile = false
+			n.wind = 0.0
+			n.cd = 0.0
+			n.calm_t = 0.0
+			n.tgt = n.pos
+			update_bar(n)
 		var to_me: Vector3 = mp - n.pos
 		var dme = Vector2(to_me.x, to_me.z).length()
 		var spd: float = n.spd
@@ -2945,6 +3506,8 @@ func update_npcs(dt:float) -> void:
 			npc_move(n, away, dt)
 			n.yaw = atan2(away.x, away.z)
 			moving = true
+		elif n.get("act", "") != "":
+			pass
 		elif n.kind in ["civ", "guard", "adept"] and n.wait <= 0.0:
 			var tv: Vector3 = n.tgt - n.pos
 			if Vector2(tv.x, tv.z).length() < 1.5:
@@ -2974,6 +3537,9 @@ func update_npcs(dt:float) -> void:
 			pose.sL = -0.8
 			pose.kR = 0.4
 			pose.kL = 0.4
+		elif n.get("act", "") != "":
+			act_pose(n, pose, dme)
+			node.position.y = n.pos.y + act_y(n.act, node.scale.y)
 		elif n.kind in ["giver", "patient", "captive", "keeper", "patron"] and dme < 6.0 and not moving:
 			# talkative: gesture while the player is near
 			var beat: float = main.game_t * lerpf(2.4, TAU, Vox.Swing.intensity) + float(n.ph)
@@ -2998,6 +3564,7 @@ func update_npcs(dt:float) -> void:
 		if is_instance_valid(n.node):
 			n.node.queue_free()
 		npcs.erase(n)
+	check_ascension()
 
 func npc_move(n:Dictionary, v:Vector3, dt:float) -> void:
 	var p: Vector3 = n.pos
@@ -3205,9 +3772,9 @@ func update_car(dt:float) -> void:
 # ------------------------------------------------------------------ ship on the surface
 func update_pad(dt:float) -> void:
 	orbit_a += dt * 0.095
-	var len: float = ship.get_meta("len")
-	var orad = (len * 1.63 + 8) if not is_interior() else minf(len * 1.3 + 6.0, 20.0)
-	var cp = sp + Vector3(cos(orbit_a) * orad, (len * 0.46 + 4 + sin(orbit_a * 2.0) * 1.8) if not is_interior() else 6.0, sin(orbit_a) * orad)
+	var slen: float = ship.get_meta("len")
+	var orad = (slen * 1.63 + 8) if not is_interior() else minf(slen * 1.3 + 6.0, 20.0)
+	var cp = sp + Vector3(cos(orbit_a) * orad, (slen * 0.46 + 4 + sin(orbit_a * 2.0) * 1.8) if not is_interior() else 6.0, sin(orbit_a) * orad)
 	main.cam.global_position = cp if snap_cam else main.cam.global_position.lerp(cp, minf(1.0, dt * 3.0))
 	snap_cam = false
 	main.cam.look_at(sp + Vector3(0, 2, 0), Vector3.UP)
@@ -3284,15 +3851,15 @@ func update_anim(dt:float) -> void:
 			main.ui.toast("Landed on pad %d. Press E (A) to walk around." % (home_i + 1), "g")
 	ship.position = sp
 	Vox.orient(ship, sbas)
-	var len: float = ship.get_meta("len")
-	var cp = sp + Vector3(len * 2.0 + 12, len + 8, len * 2.0 + 12)
+	var slen: float = ship.get_meta("len")
+	var cp = sp + Vector3(slen * 2.0 + 12, slen + 8, slen * 2.0 + 12)
 	if is_interior():
 		# chase from the bay side, kept under the hangar roof
 		var tail: Vector3 = sbas.z * -1.0
-		cp = sp + tail * (len * 1.6 + 10.0) + Vector3(4, 4, 0)
+		cp = sp + tail * (slen * 1.6 + 10.0) + Vector3(4, 4, 0)
 		if anim.k == "lift":
 			# the ship swings round on the spot: watch from the bay side instead of swinging with it
-			cp = sp + Vector3(8, 5, len * 1.6 + 12.0)
+			cp = sp + Vector3(8, 5, slen * 1.6 + 12.0)
 		if dock_mouth != null and cp.z < float(dock_mouth.z) - 1.0:
 			cp.y = minf(cp.y, 19.0)
 		if sp.z < 115 and absf(sp.x)<30:
@@ -3348,9 +3915,9 @@ func update_surf(dt:float) -> void:
 	Vox.set_thrust(ship, clampf(sspeed / maxs, 0.0, 1.6))
 	Sfx.set_engine(0.18 + 0.2 * clampf(sspeed / maxs, 0, 1.0), 0.7 + 0.4 * clampf(sspeed / maxs, 0, 1.0))
 	Sfx.set_boost(1.0 if boosting else 0.0)
-	var len: float = ship.get_meta("len")
-	var coff = -sbas.z * (len * 2.2 + 12.0) + Vector3(0, len * 0.6 + 4.0, 0)
-	if scam_off.length() > (len * 2.2 + 12.0) * 4.0 or scam_off.length() < 1.0:
+	var slen: float = ship.get_meta("len")
+	var coff = -sbas.z * (slen * 2.2 + 12.0) + Vector3(0, slen * 0.6 + 4.0, 0)
+	if scam_off.length() > (slen * 2.2 + 12.0) * 4.0 or scam_off.length() < 1.0:
 		scam_off = coff
 	scam_off = scam_off.lerp(coff, minf(1.0, dt * 6.0))
 	main.cam.global_position = sp + scam_off

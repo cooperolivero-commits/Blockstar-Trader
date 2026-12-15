@@ -58,6 +58,19 @@ const FAC = {
 	"lumen":{"n":"Order of the Lumen","hub":"Lumen Sanctum","cap":"Sunspire Temple","col":0x6ff0ff,"need":30,"power":"Ward","pd":"Heals you and makes you untouchable for a few seconds.","ranks":["Initiate","Lightbearer","Warden","Luminary"],"lore":"Keepers of the quiet light. They protect traders, feed the hungry and are deeply suspicious of anyone who kicks space-ducks.","robe":0xe8e2d0,"robe2":0x6ff0ff},
 	"umbral":{"n":"Umbral Covenant","hub":"Umbral Shrine","cap":"The Black Citadel","col":0xff2040,"need":-30,"power":"Rend","pd":"A shockwave that hurls and hurts everyone around you.","ranks":["Shade","Hollow","Dread","Eclipse"],"lore":"Ambition is the only law. They reward the ruthless, and they have excellent capes.","robe":0x1a1418,"robe2":0xff2040}}
 
+## Who sits at the top of each faction's sanctuary. The Lumen govern by council, the Umbral by one.
+const LEADERS = {"lumen": ["High Luminary Aveline", "Luminary Odeth", "Luminary Kesra", "Luminary Brannoch", "Luminary Ysolde"],
+	"umbral": ["Vharruk, the Dread Sovereign"]}
+const MEMBER_LINES = {
+	"lumen": ["May your light hold steady.", "The Wardens spar until the lamps burn low. Join them some time.",
+		"Feed the hungry, guard the trader. Simple. Mostly.", "The council meets beneath the nine rays. Don't be late.",
+		"I came here a dock rat. Now I'm a dock rat with a beam blade.", "Breathe in for four, out for four. You'll feel it."],
+	"umbral": ["Ambition is the only law.", "Vharruk watches from the top of the spire. Always.",
+		"Bleed in training so you don't bleed in battle.", "The capes are mandatory. Don't ask.",
+		"Mercy is a debt. We don't borrow.", "One day I'll sit on that throne. One day."]}
+const RULER_LINES = {"lumen": ["First Luminary! The light is with you.", "The council speaks of nothing but your campaign.", "Where do we march next, First Luminary?"],
+	"umbral": ["Hail, Sovereign.", "Your will is the Covenant's will.", "The Lumen tremble at your name, Sovereign."]}
+
 const WEAP = {
 	"pistol":{"n":"Blaster pistol","p":900,"dmg":20,"rate":0.3,"d":"Reliable sidearm. Locks on to the nearest threat in front of you."},
 	"rifle":{"n":"Blaster rifle","p":2800,"dmg":13,"rate":0.11,"d":"Rapid fire. Hold attack to spray bolts."},

@@ -5,12 +5,27 @@ extends RefCounted
 ##
 ## Everything is written into the surface's voxel accumulators (acc = lit, em = glowing),
 ## its 1 m collision grid (sf.grid = height per cell), sf.roadm (1 = street/sidewalk),
-## sf.ceil (interior ceiling height, so the camera stays inside shops), sf.inter (street
+## sf.ceil_h (interior ceiling height, so the camera stays inside shops), sf.inter (street
 ## points for wandering) and sf.street_nodes / street_adj (graph for people and traffic).
+
+const BuildingDetail = preload("res://scripts/building_detail.gd")
+var skin
+var relief = preload("res://scripts/relief.gd").new()
+const ShopStyle = preload("res://scripts/shopstyle.gd")
 
 var sf
 var chorus := []
+var cur_lot := {}       # lot and basis of the shop being built (for ShopStyle collision marks)
+var cur_b := Basis.IDENTITY
 var section := 0
+var district_meshes := {}
+
+func district(p:Vector2) -> void:
+	if not chorus.is_empty(): return
+	var cell := Vector2i(floori(p.x/72.0),floori(p.y/72.0))
+	if not district_meshes.has(cell): district_meshes[cell]=[Vox.Acc.new(),Vox.Acc.new()]
+	acc=district_meshes[cell][0]
+	em=district_meshes[cell][1]
 
 func choose_section(i:int) -> void:
 	if chorus.is_empty(): return
@@ -66,6 +81,7 @@ func build(sf_, acc_, em_) -> void:
 		theme = ["dome", "deco", "garden"][se.pl]
 		layout = ["radial", "grid", "organic"][se.pl]
 		win_cols = [0xffeda3, 0x65ffed, 0xff65ce, 0xbcff63]
+	if pt.get("ocean",false): build_quay()
 	make_roads()
 	split_roads()
 	paint_roads()
@@ -82,12 +98,20 @@ func build(sf_, acc_, em_) -> void:
 	if sf.slice_due(): await sf.next_slice()
 	await place_shops()
 	await fill_lots()
+	# Independent district bounds let the renderer skip buildings behind the camera.
+	for pair in district_meshes.values():
+		if sf.slice_due(): await sf.next_slice()
+		sf.architecture_mesh(pair[0])
+		Vox.mi([null,Vox.to_mesh(pair[1])],sf.root)
+	district_meshes.clear()
+	relief.flush()
 	for pair in chorus:
 		Vox.mi([Vox.to_mesh(pair[0]), Vox.to_mesh(pair[1])], pair[2])
 	chorus.clear()
 	acc = acc_
 	em = em_
 	street_lamps()
+	await landscape()
 
 func pick_style() -> void:
 	var kind: String = se.kind
@@ -284,7 +308,7 @@ func split_roads() -> void:
 				pos.append(p)
 				adj.append([])
 			ids.append(nodes[k])
-		if ids[0] != ids[1]:
+		if ids[0] != ids[1] and not adj[ids[0]].has(ids[1]):
 			adj[ids[0]].append(ids[1])
 			adj[ids[1]].append(ids[0])
 	sf.street_nodes = pos
@@ -303,13 +327,18 @@ func seg_xf(a:Vector2, b:Vector2, y:float) -> Transform3D:
 	return Transform3D(bx, Vector3(c.x, y, c.y))
 
 func paint_roads() -> void:
-	var road_c: int = D.shade(pt.g2, 0.5) if not pt.get("ocean", false) else 0x4a5058
+	var rural: bool = se.kind == "village"
+	var road_c: int = {"desert":0x74604c,"ice":0x556574,"lava":0x443735,"barren":0x544f4b,"core":0x414550}.get(se.pt,0x474b4d)
+	var walk_c: int = {"desert":0xbe996b,"ice":0xb4c5cd,"lava":0x8d7263,"jungle":0x969982,"core":0x96959a}.get(se.pt,0xa49f91)
+	if rural:
+		road_c = {"ice":0xaebbc1,"lava":0x704b37,"desert":0xc89c62}.get(se.pt,0x997656)
+		walk_c = D.shade(road_c,1.16)
 	if se.hub == "umbral" and se.kind == "capital":
 		road_c = 0x1a1618
 	if se.hub == "lumen" and se.kind == "capital":
 		road_c = 0xcfc6b0
-	var walk_c: int = D.shade(road_c, 1.4)
-	var line_c: int = D.shade(road_c, 1.9)
+	if se.kind == "capital": walk_c = D.shade(road_c, 1.32)
+	var line_c: int = 0xcab895
 	var k := 0
 	for s1 in subs:
 		var L: float = (s1.b - s1.a).length()
@@ -321,7 +350,53 @@ func paint_roads() -> void:
 		var y0 = 0.02 + (k % 7) * 0.003
 		Vox.box(acc, Vector3(-L / 2 - w / 2, 0.0, -w / 2 - 3.0), Vector3(L + w, y0 + 0.1, w + 6.0), walk_c)
 		Vox.box(acc, Vector3(-L / 2 - w / 2, 0.0, -w / 2), Vector3(L + w, y0 + 0.12, w), road_c)
-		if se.kind != "village":
+		# Stone gutters stop before intersections. Dirt tracks have paired wheel ruts.
+		var run := L-w-3.0
+		if not rural and run>12.0:
+			# Recessed service covers have stepped corners and alternating slots.
+			var pit := Vector3(-run*0.22,0.163,-w*0.24)
+			for row in 7:
+				var width := 0.68+0.16*mini(2,3-absi(row-3))
+				Vox.box(acc,pit+Vector3(-width/2,0,row*0.14),Vector3(width,0.019,0.139),0x313538 if row%2 else 0x5e5c56)
+		if run > 3:
+			for side in [-1,1]:
+				var kerb: float = side*(w/2+0.19)
+				# Roadside changes with the district. Flat details keep the navigation lane clear.
+				var pieces := maxi(1,ceili(run/2.2))
+				var step := run/pieces
+				for seg in pieces:
+					var along := -run/2+seg*step
+					var seed_i := posmod(k*397+seg*43+int(se.seed),10)
+					if rural:
+						var extent := 0.26+seed_i*0.083
+						Vox.box(acc,Vector3(along,0.119,kerb+side*1.43-extent/2),Vector3(step*0.93,0.03,extent),D.shade(walk_c,0.84+0.027*seed_i))
+						for pebble in 3:
+							Vox.box(acc,Vector3(along+step*pebble*0.29,0.147,kerb+side*(0.31+0.12*pebble)),Vector3(0.13+0.05*pebble,0.035,0.142),D.shade(road_c,1.24))
+					else:
+						var edging := 0x947457 if se.pt in ["barren","lava","desert"] else 0x546678
+						Vox.box(acc,Vector3(along,0.14,kerb+side*0.49-0.16),Vector3(step-0.038,0.024,0.32),D.shade(edging,0.8+seed_i*0.036))
+						Vox.box(acc,Vector3(along,0.14,kerb+side*1.51-0.81),Vector3(0.044,0.021,1.62),D.shade(walk_c,0.6))
+						if seed_i%3==0:
+							for stud in 3:
+								Vox.box(acc,Vector3(along+0.13+stud*0.18,0.166,kerb+side*0.49-0.057),Vector3(0.095,0.024,0.114),0xe8b261)
+				if rural:
+					for offset in [0.0,0.34]:
+						Vox.box(acc,Vector3(-run/2,0.154,side*(1.05+offset)),Vector3(run,0.014,0.29),D.shade(road_c,0.86+offset*0.8))
+					continue
+				Vox.box(acc,Vector3(-run/2,0.11,kerb-0.18),Vector3(run,0.115,0.36),D.shade(walk_c,1.15))
+				Vox.box(acc,Vector3(-run/2,0.12,kerb-side*0.39-0.17),Vector3(run,0.046,0.34),D.shade(road_c,0.68))
+				Vox.box(acc,Vector3(-run/2,0.113,kerb+side*2.39-0.09),Vector3(run,0.043,0.18),D.shade(walk_c,0.68))
+				if run>13:
+					for tooth in 7:
+						Vox.box(acc,Vector3(-run/2+1.2+tooth*0.14,0.167,kerb-side*0.39-0.16),Vector3(0.063,0.02,0.32),0x838488)
+		if not rural:
+			if run>19.0:
+				for side in [-1,1]:
+					var direction: float = side*(run*0.5-4.3)
+					for j in 5:
+						var width := 0.9-0.162*j
+						Vox.box(acc,Vector3(direction+j*side*0.185,0.167,side*w*0.25-width/2),Vector3(0.184,0.016,width),0xb7b5a6)
+					Vox.box(acc,Vector3(direction-1.13 if side>0 else direction+0.18,0.167,side*w*0.25-0.097),Vector3(1.13,0.016,0.194),0xb7b5a6)
 			var lane := 0xb3a990 if w >= 14 else 0xc89147
 			if L > w + 4.0:
 				for side in [-1, 1]:
@@ -379,7 +454,7 @@ func is_road(x:int, z:int) -> bool:
 ## Voxel disc (stacked rows), used for plazas, drums, domes and tanks.
 func disc(a, c:Vector3, rad:float, h:float, col:int) -> void:
 	var z = -rad
-	var step = maxf(1.0, rad / 8.0)
+	var step = maxf(1.0, rad / 8.0) if skin==null else 2.0*rad/clampi(ceili(rad*7.0),12,52)
 	while z < rad:
 		var zm = z + step / 2.0
 		var hw = sqrt(maxf(0.0, rad * rad - zm * zm))
@@ -388,6 +463,40 @@ func disc(a, c:Vector3, rad:float, h:float, col:int) -> void:
 		z += step
 
 # ------------------------------------------------------------------ pads
+# Quay follows the buildable radius with room for the southern port strip.
+# Horizontal courses share edges without coincident top faces.
+func build_quay() -> void:
+	var radial := layout!="grid"
+	var outer := half+27.0
+	var rows := ceili((outer*2+52)/8.0)
+	acc.pat=2
+	for j in rows:
+		var z := -outer+8*j
+		var closest := maxf(0,absf(z+4)-4)
+		var radius := sqrt(maxf(0,outer*outer-closest*closest)) if radial else maxf(0,outer-maxf(0,closest-half-5)*0.4)
+		if closest>outer: radius=0
+		if z>half-36: radius=maxf(radius,pad_span()+35.0)
+		var width := ceilf(radius/8)*8.0
+		if width<1: continue
+		var n := ceili(width/12)
+		var length := width/n
+		for slab in range(-n,n):
+			var color: int = [0x627483,0x536676,0x586c79,0x586777][posmod(slab*7+j*3,4)]
+			Vox.box(acc,Vector3(slab*length,-1.45,z),Vector3(length,1.46,8),color)
+			Vox.box(acc,Vector3(slab*length,-0.04,z),Vector3(0.14,0.071,8),0x324753)
+		Vox.box(acc,Vector3(-width,0.012,z),Vector3(width*2,0.024,0.15),0x283d4b)
+		for side in [-1,1]:
+			var x: float=side*(width-1.26)
+			Vox.box(acc,Vector3(x-1.23,-0.17,z+0.2),Vector3(2.46,0.32,7.6),0x334a52)
+			for k in 5:
+				Vox.box(acc,Vector3(x-0.86,0.15,z+0.53+k*1.45),Vector3(1.72,0.06,0.8),0xb18651 if k%2==0 else 0x738891)
+			if j%3==0:
+				for band in 4:
+					Vox.box(acc,Vector3(x-0.49,0.21+band*0.42,z+3.5),Vector3(0.98,0.42,0.98),0xf3d295 if band%2 else 0x974f39)
+				Vox.box(em,Vector3(x-0.27,1.89,z+3.72),Vector3(0.54,0.24,0.54),0xc0daef)
+				sf.mark(x-0.49,z+3.5,0.98,0.98,2.1)
+	acc.pat=-1
+
 func make_pads() -> void:
 	var np: int = {"village": 2, "city": 4, "capital": 4, "core": 6}.get(se.kind, 4)
 	for i in np:
@@ -397,6 +506,20 @@ func make_pads() -> void:
 		add_road_stub(Vector2(px, half + 20), Vector2(px, half + 32))
 		Vox.box(acc, Vector3(px - 14, 0, pz - 14), Vector3(28, 0.5, 28), 0x50555e)
 		Vox.box(acc, Vector3(px - 12, 0.5, pz - 12), Vector3(24, 0.05, 24), 0x3a3f48)
+		# Inlaid service ring with indexing marks, radial seams and tie-down sockets.
+		for k in 64:
+			var angle := k*TAU/64.0
+			var axis := Vector2.from_angle(angle)
+			var center := Vector2(px,pz)+axis*9.6
+			var tangent := axis.orthogonal()*0.426
+			acc.xf=seg_xf(center-tangent,center+tangent,0)
+			acc.use_xf=true
+			Vox.box(acc,Vector3(-0.427,0.55,-0.12),Vector3(0.854,0.022,0.24),0xcf9c51 if k%8<3 else 0x85949c)
+			if k%4==0:
+				Vox.box(acc,Vector3(-0.073,0.55,0.16),Vector3(0.146,0.024,1.73),0x27343b)
+				Vox.box(acc,Vector3(-0.206,0.56,-0.86),Vector3(0.412,0.077,0.41),0x202c36)
+				Vox.box(acc,Vector3(-0.099,0.637,-0.77),Vector3(0.198,0.035,0.203),0xc79551)
+		end_local()
 		for kk in 8:
 			var a = kk * TAU / 8.0
 			Vox.box(em, Vector3(px + cos(a) * 11.5 - 0.4, 0.5, pz + sin(a) * 11.5 - 0.4), Vector3(0.8, 0.25, 0.8), 0xffc23a)
@@ -411,7 +534,14 @@ func make_pads() -> void:
 				Vox.box(em, Vector3(px + sx * 1.6, 0.2, pz - 25 + j * 1.8), Vector3(0.16, 0.035, 1.0), 0x8cd7ff)
 		# pad terminal: ships, upgrades, fuel and repair are all sold here
 		Vox.box(acc, Vector3(px + 12.2, 0.5, pz - 13.2), Vector3(1.4, 1.6, 0.8), 0x2a2f38)
-		Vox.box(em, Vector3(px + 12.3, 1.5, pz - 13.3), Vector3(1.2, 0.5, 0.1), 0x6ff0ff)
+		Vox.box(em,Vector3(px+12.33,1.46,pz-13.23),Vector3(1.14,0.49,0.87),0x2c6b75)
+		for side in [-1,1]:
+			for k in 5:
+				var z: float=pz-12.8+side*0.449
+				Vox.box(acc,Vector3(px+12.41+0.206*k,1.46,z-0.03),Vector3(0.105,0.15+0.061*(k%4),0.06),0xd5b768)
+				Vox.box(acc,Vector3(px+12.32,0.67+k*0.095,z-0.04),Vector3(1.16,0.045,0.08),0x5a7787)
+		for j in 3:
+			Vox.box(acc,Vector3(px+12.13+j*0.071,2.1+j*0.093,pz-13.38+j*0.074),Vector3(1.54-0.142*j,0.093,1.16-0.148*j),0xb58547 if j==1 else 0x465664)
 		var lab := Label3D.new()
 		lab.text = "PAD %d" % (i + 1)
 		lab.font_size = 160
@@ -551,7 +681,7 @@ func set_ceil_local(lot:Dictionary, b:Basis, x0:float, z0:float, w:float, d:floa
 			var gx: int = int(floor(lot.c.x + p.x)) + sf.goff
 			var gz: int = int(floor(lot.c.y + p.z)) + sf.goff
 			if gx >= 0 and gx < sf.gw and gz >= 0 and gz < sf.gw:
-				sf.ceil[gx + gz * sf.gw] = clampi(int(h), 1, 255)
+				sf.ceil_h[gx + gz * sf.gw] = clampi(int(h), 1, 255)
 			z += 0.5
 		x += 0.5
 
@@ -609,7 +739,13 @@ func fill_lots() -> void:
 		for k in 30:
 			var p := Vector2(r.randf_range(-half, half), r.randf_range(-half, half * 0.9))
 			if p.length() < half and not is_road(int(p.x), int(p.y)) and p.length() > plaza_r and sf.hgt(p.x, p.y) == 0 and sf.ceil_at(p.x, p.y) == 0:
-				sf.tree_at(Vector3(p.x, 0, p.y))
+				# Large crowns must not obstruct a storefront or the approach to its lift.
+				var clear := true
+				for door in sf.doors:
+					if p.distance_to(Vector2(door.front.x,door.front.z))<6.5:
+						clear=false
+						break
+				if clear: sf.tree_at(Vector3(p.x, 0, p.y))
 
 func village_style() -> String:
 	match se.pt:
@@ -627,7 +763,136 @@ func height_for(st:String) -> float:
 	# taller toward the centre
 	return big
 
+# Independent of the parcel RNG. Shape changes don't move streets, pads or shops.
+var elevation := 0
+var elevation_counts := {}
+
+func next_elevation(st:String) -> int:
+	var n: int = elevation_counts.get(st,0)
+	elevation_counts[st]=n+1
+	return posmod(int(se.seed)+st.hash()+n*7,10)
+
+func dress_block(st:String,w:float,d:float,col:int) -> void:
+	# Find a real support surface. This also works with offset stacked apartments.
+	var cap := AABB()
+	for rect in acc.solids:
+		if rect.size.x<1.18 or rect.size.z<0.65: continue
+		if rect.end.y>cap.end.y: cap=rect
+	var small := st in ["adobe","igloo","hut","stilt","bunker"]
+	var trim := D.col(accent).lerp(Color("aa8056"),0.58).to_rgba32()>>8
+	var frame := D.col(col).lerp(Color("243440"),0.72).to_rgba32()>>8
+	var cladding := D.shade(col,0.7)
+	var glass := 0x334959
+	var round_wall := st in ["dome","igloo","hut"]
+	var face := -d*0.5
+	if round_wall:
+		face=-minf(w,d)*float({"dome":0.48,"igloo":0.45,"hut":0.42}[st])
+	if st=="igloo": face-=1.6
+	var base := 3.4 if st=="stilt" else 0.0
+	if st=="stilt": face+=1.0
+	if st=="arcade": face+=3.0
+	var span := minf(w*(0.31 if small else 0.286),5.48)
+	if st=="igloo": span=1.25
+	if st=="works": span=w*0.16
+	var height := 2.51 if small else 3.86
+	if st=="igloo": height=1.81
+	skin.frontage(st,w,d,face,base,height,span)
+	var projection := 0.54+0.111*(elevation%4)
+	var courses := 9 if small else 13
+	var rib := 2.0*span/courses
+	# Recessed entrance soffits follow the roof's geometry.
+	for j in courses:
+		var u := j*2.0/(courses-1)-1.0
+		var rise := 0.0
+		match elevation:
+			0: rise=1.0-u*u
+			1: rise=1-absf(u)
+			2: rise=absf(u)
+			3: rise=0.5+0.5*cos(TAU*u)
+			4: rise=0.5+0.5*u
+			5: rise=1 if absf(u)<0.5 else 0
+			6: rise=absf(sin(u*PI*1.5))
+			7: rise=0.21 if j%3 else 0.68
+			8: rise=1-pow(absf(u),4)
+			9: rise=fposmod(u+1.0,0.75)
+		var x := -span+j*rib-(w*0.2 if st=="works" else 0.0)
+		var y := base+height+rise*(0.46 if small else 0.92)
+		var depth := projection+0.27*rise
+		var inset := 1.38 if round_wall else 0.44
+		Vox.box(acc,Vector3(x,base+height,face-depth),Vector3(rib,y-base-height+0.19,depth+inset),frame,true)
+		Vox.box(acc,Vector3(x,y+0.19,face-depth-0.047),Vector3(rib,0.109,depth+inset),trim if j%3==0 else cladding,true)
+		skin.stamp("frieze" if not small else "shingle",x+rib*0.5,base+height,rib,y-base-height+0.25,depth+0.05,0.119)
+		if j%3==1:
+			Vox.box(acc,Vector3(x+rib*0.4,y-0.09,face-depth),Vector3(0.086,0.1,depth),trim,true)
+	for sign_x in [-1,1]:
+		var x: float = sign_x*(span-0.24)-(w*0.2 if st=="works" else 0.0)
+		Vox.box(acc,Vector3(x-0.142,base,face-projection),Vector3(0.284,height+0.35,0.32),frame)
+		skin.stamp("pier",x,base+0.16,0.35,height-0.17,projection+0.037,0.13)
+		for y in [0.18,0.4,height-0.29,height]:
+			Vox.box(acc,Vector3(x-0.19,base+y,face-projection-0.057),Vector3(0.38,0.13,0.432),trim)
+		if st=="stilt":
+			Vox.box(acc,Vector3(sign_x*0.62-0.053,0,face-1.46),Vector3(0.106,3.66,0.122),frame)
+		if not small and not round_wall and st not in ["arcade","hab","zig"]:
+			var z: float = -d*0.19
+			# Paired flues and vented access panels on the street corners.
+			for i in 3:
+				Vox.box(acc,Vector3(sign_x*w*0.5-0.132,0.14,z+i*0.29),Vector3(0.264,4.16+i*0.35,0.177),trim if i==1 else frame)
+			for i in 5:
+				Vox.box(acc,Vector3(sign_x*w*0.5-0.095,0.73+i*0.194,z+0.82),Vector3(0.19,0.091,1.65),glass)
+	if cap.size.x==0: return
+	var c := cap.get_center()
+	var rad := minf(1.83,minf(cap.size.x*0.47,cap.size.z*0.79))
+	var foot := Vector3(c.x,cap.end.y,c.z)
+	if elevation in [0,1,3,5,7]:skin.roof_detail(st,foot,rad)
+	var unit := 0.57 if small else 1.0
+	# Cistern, lantern, paired stacks, terraces, ridge, cupola, split crown,
+	# grille, weather mast and offset sawtooth skylights.
+	for i in 6:
+		var frac := i/6.0
+		var radius := rad
+		var offset := 0.0
+		var tint := cladding
+		var count := 1
+		match elevation:
+			0:
+				radius*=0.87 if i in [0,5] else 1.0
+				tint=trim if i in [1,4] else frame
+			1:
+				radius*=0.72 if i in [1,2,3] else 1.0-frac*0.34
+				tint=glass if i in [1,2,3] else trim
+			2:
+				count=2
+				radius*=0.24 if i%3 else 0.33
+				tint=frame if i<5 else trim
+			3: radius*=1.0-frac*0.84
+			4:
+				radius*=1-frac*0.75
+				offset=frac*rad*0.54
+				tint=trim if i==5 else frame
+			5:
+				radius*=sqrt(1.0-frac*frac)
+				tint=D.shade(trim,0.74+frac*0.31)
+			6:
+				count=2
+				radius*=0.44-frac*0.35
+			7:
+				radius*=0.8 if i%2 else 1.0
+				tint=frame if i%2 else cladding
+			8:
+				radius*=0.13 if i>1 else 0.6
+				tint=trim if i==5 else frame
+			9:
+				count=3
+				radius*=0.29-frac*0.14
+				offset=rad*frac*0.15
+				tint=glass if i%2 else cladding
+		for n in count:
+			var dx := offset+rad*(n-(count-1)*0.5)*2.0/count
+			Vox.box(acc,foot+Vector3(dx-radius,i*0.34*unit,-rad*0.46),Vector3(2*radius,0.34*unit,rad*0.92),tint,true)
+
 func build_style(st:String, lot:Dictionary) -> void:
+	elevation=next_elevation(st)
+	district(lot.c)
 	choose_section(posmod(roundi(lot.c.x / 24) + roundi(lot.c.y / 21) * 3, 8))
 	var b = begin(lot)
 	var w: float = lot.w
@@ -635,8 +900,20 @@ func build_style(st:String, lot:Dictionary) -> void:
 	var hb: float = height_for(st)
 	var dc: float = lot.c.length() / maxf(1.0, half)
 	var skyline: float = 0.5 + 0.5 * sin(lot.c.x * 0.043 + lot.c.y * 0.026)
-	var tall = lerpf(1.28, 0.55, clampf(dc, 0.0, 1.0)) * hb * (0.73 + skyline * 0.57)
+	var ridge: float = sin(lot.c.x*0.021-lot.c.y*0.037+float(int(se.seed)%53))
+	var tall := lerpf(1.2,0.48,smoothstep(0.23,1.0,dc))*hb*(0.83+skyline*0.34+ridge*0.19)
 	var col = wall()
+	if theme != "village" and chorus.is_empty():
+		# Group neighboring facades in the same clay, limestone or slate family.
+		var wash: int = 0xc0865e if ridge>0.39 else (0x536c71 if ridge < -0.23 else 0xc1af8e)
+		col = D.col(col).lerp(D.col(wash),0.13 if se.kind=="capital" else 0.32).to_rgba32() >> 8
+		var paving: int = D.shade(col,0.75)
+		Vox.box(acc,Vector3(-w/2-0.48,-0.12,-d/2-0.76),Vector3(w+0.96,0.215,d+1.24),paving)
+		for edge in [-1,1]:
+			Vox.box(acc,Vector3(-w/2,0.095,edge*d/2-0.13),Vector3(w,0.11,0.26),D.shade(paving,0.77))
+	skin=BuildingDetail.new(acc,em,elevation,col,accent,win_cols[elevation%win_cols.size()])
+	skin.relief=relief
+	skin.parent=sf.root if chorus.is_empty() else chorus[section][2]
 	acc.record_solids = true
 	var hmax := 6.0
 	match st:
@@ -694,8 +971,15 @@ func build_style(st:String, lot:Dictionary) -> void:
 				Vox.box(acc, Vector3(bx - 0.25, 0, face - 0.34), Vector3(0.5, 3.9, 0.25), col)
 				Vox.box(acc, Vector3(bx - 0.1, 1, face - 0.38), Vector3(0.2, 1.62, 0.05), strip)
 		Vox.box(acc, Vector3(entry_x - 1.7, 0, face - 0.22), Vector3(3.4, 3.25, 0.09), 0x48596d)
+		for wing in [-1,1]:
+			var dx: float = entry_x+wing*1.24
+			Vox.box(acc,Vector3(dx-0.066,0.22,face-0.315),Vector3(0.132,2.95,0.06),0x374351)
+			for pin in 5:
+				Vox.box(acc,Vector3(dx-0.032,0.31+pin*0.64,face-0.337),Vector3(0.064,0.064,0.024),0xc59964)
 		for j in 5:
 			Vox.box(acc, Vector3(entry_x - 1.64, 0.58 + j * 0.5, face - 0.26), Vector3(3.28, 0.08, 0.05), 0x202936)
+	dress_block(st,w,d,col)
+	skin=null
 	end_local()
 	acc.record_solids = false
 	for solid in acc.solids:
@@ -714,32 +998,10 @@ func facet(a, o:Vector3, s:Vector3, tint:int) -> void:
 			Vox.box(a, o + Vector3(dx, 0, z), Vector3(s.x - 2 * dx, s.y, cut / 2), tint)
 
 func windows(x0:float, z0:float, w:float, d:float, y0:float, h:float, dens:float = 0.62) -> void:
-	var wc: int = win_cols[r.randi_range(0, win_cols.size() - 1)]
-	var y = y0 + 1.8
-	var seed_i = r.randi()
-	while y < y0 + h - 1.4:
-		for side in 4:
-			var horiz = side < 2
-			var span = w if horiz else d
-			var margin := minf(w, d) * 0.22 + 0.18
-			var k := margin
-			while k < span - margin - 0.6:
-				var chance := D.ih(seed_i, int(y * 3), int(k * 5), side)
-				var ww := minf(span-k-margin,2.24 if seed_i%3 else 1.4)
-				wc = win_cols[(int(y/7.2)+side+seed_i)%win_cols.size()]
-				var along := Vector3.RIGHT if horiz else Vector3.BACK
-				var out := Vector3.BACK if horiz else Vector3.RIGHT
-				var edge := Vector3(x0, y, z0) + along*k + out*((d if horiz else w) if side%2 else -0.08)
-				# Even unlit offices have glass, with inset crossbars near the street.
-				if chance < dens*0.61:
-					Vox.box(em,edge,along*ww+Vector3.UP*1.38+out*0.08,D.shade(wc,0.59 if chance<0.12 else 0.38))
-				else:
-					Vox.box(acc,edge,along*ww+Vector3.UP*1.38+out*0.08,0x354655 if chance<0.8 else 0x263544)
-				if y < 10.0:
-					Vox.box(acc,edge-out*0.09-Vector3.UP*0.18,along*ww+Vector3.UP*0.18+out*0.26,0x655447)
-					Vox.box(acc,edge-out*0.04+along*(ww*0.48),along*0.1+Vector3.UP*1.4+out*0.16,0x28323d)
-				k += 3.2
-		y += 3.6
+	# Keep the original layout random sequence independent of the facade pattern.
+	var lit_index := r.randi_range(0,win_cols.size()-1)
+	skin.night=D.shade(win_cols[lit_index],0.5)
+	skin.windows(x0,z0,w,d,y0,h,dens,r.randi())
 
 func beacon(x:float, y:float, z:float, c:int = 0xff4040) -> void:
 	Vox.box(acc, Vector3(x - 0.2, y, z - 0.2), Vector3(0.4, 6.0, 0.4), 0x8a9099)
@@ -768,13 +1030,23 @@ func s_tower(w:float, d:float, h:float, col:int) -> float:
 		z0 += dd * sh / 2
 		ww *= 1.0 - sh
 		dd *= 1.0 - sh
-	# Asymmetric shoulder fins around a lit crown.
-	for i in 5:
-		var rise := 5.0 - absf(i - 2) * 1.6
-		var fx: float = x0 + ww * (0.1 + i * 0.2)
-		Vox.box(acc, Vector3(fx - ww * 0.09, y, -dd * 0.24), Vector3(ww * 0.18, rise, dd * 0.48), accent)
-		Vox.box(acc, Vector3(fx - 0.09, y, -dd * 0.24 - 0.05), Vector3(0.18, rise, 0.06), win_cols[0])
-	beacon(0, y + 5.0, 0)
+	# Each profile has a distinct crest, from split horns to a pitched lantern.
+	var crest := 0.0
+	for i in 9:
+		var u := (i-4)*0.25
+		var a := absf(u)
+		var rise: float = [1.0-a, a, 1.0-a*a, 0.5+0.5*u, absf(sin(u*PI)), 1.0 if a<=0.5 else 0.0, 1.0 if i%2==0 else 0.35, 0.5-0.5*u, 1.0-a**4, 0.3 if a<0.75 else 0.86][elevation]
+		rise=1.1+rise*4.8
+		if i==4: crest=rise
+		var fx:float=x0+ww*i/9.0
+		var depth:float=dd*(0.42+0.25*(1.0-a))
+		Vox.box(acc,Vector3(fx,y,-depth/2),Vector3(ww/9.0,rise,depth),skin.rim)
+		for side in [-1,1]:
+			skin.frame(0 if side<0 else 1,Vector3(fx+ww/18,y,0),ww/9,depth)
+			skin.stamp("pier",0,0,ww*0.104,rise,0.071,0.28)
+			Vox.box(acc,Vector3(fx+ww/27.0,y,side*depth/2-0.07),Vector3(ww/27.0,rise,0.14),skin.trim)
+		Vox.box(acc,Vector3(fx,y+rise,-depth/2),Vector3(ww/9.0,0.19,depth),skin.plaster)
+	beacon(0,y+crest,0)
 	return y + 10.0
 
 func s_slab(w:float, d:float, h:float, col:int) -> float:
@@ -799,12 +1071,19 @@ func s_arcade(w:float, d:float, h:float, col:int) -> float:
 	facet(acc, Vector3(-w / 2, 0, -d / 2 + 3.0), Vector3(w, h, d - 3.0), col)
 	# colonnade with an overhang along the street
 	var x = -w / 2 + 0.6
+	skin.frame(0,Vector3.ZERO,w,d)
 	while x < w / 2 - 0.5:
 		Vox.box(acc, Vector3(x, 0, -d / 2 + 0.4), Vector3(0.7, h - 0.6, 0.7), D.shade(col, 1.15))
 		for i in 3:
 			var half := 0.55 + i * 0.36
 			Vox.box(acc, Vector3(x + 0.35 - half, h - 2.1 + i * 0.49, -d / 2 + 0.31), Vector3(half * 2, 0.51, 0.91), accent, true)
+		for tier in 2:
+			skin.stamp("pier",x+0.35,tier*(h-1.8)/2,0.72,(h-1.8)/2,-0.4,0.32)
+		skin.stamp("clock",x+0.35,h-1.77,1.17,1.17,-0.31,0.23)
 		x += 3.2
+	for j in 6:
+		skin.stamp("lintel",w*((j+0.5)/6.0-0.5),h-0.59,w/6,0.59,0,0.27)
+		skin.stamp("garden",w*((j+0.5)/6.0-0.5),h,w/6,1.1,-0.3,0.46)
 	Vox.box(acc, Vector3(-w / 2 - 0.3, h - 0.6, -d / 2), Vector3(w + 0.6, 0.6, d), accent)
 	windows(-w / 2, -d / 2 + 3.0, w, d - 3.0, 0, h, 0.8)
 	# roof garden
@@ -815,15 +1094,13 @@ func s_arcade(w:float, d:float, h:float, col:int) -> float:
 func s_dome(w:float, d:float, h:float, col:int) -> float:
 	var rad = minf(w, d) * 0.48
 	disc(acc, Vector3(0, 0, 0), rad, h, col)
-	# window ring
-	for k in 12:
-		var a = k * TAU / 12.0
-		Vox.box(em, Vector3(cos(a) * (rad + 0.02) - 0.5, h * 0.55, sin(a) * (rad + 0.02) - 0.5), Vector3(1.0, 1.2, 1.0), win_cols[0])
+	skin.banded_round(rad,h)
 	# stepped dome
 	var y = h
 	var rr = rad
 	while rr > 1.0:
 		disc(acc, Vector3(0, y, 0), rr, 1.2, D.shade(accent, 1.0 + (rad - rr) * 0.03))
+		if rr>1.7:skin.belt(rr,y,1.17,"frieze" if rr==rad else "shingle",maxi(8,ceili(rr*2.72)))
 		y += 1.2
 		rr *= 0.8
 	Vox.box(em, Vector3(-0.4, y, -0.4), Vector3(0.8, 1.2, 0.8), win_cols[0])
@@ -838,6 +1115,18 @@ func s_hab(w:float, d:float, col:int) -> float:
 		var ox = r.randf_range(-w / 2, w / 2 - hw)
 		var oz = r.randf_range(-d / 2, d / 2 - hd)
 		var lh = r.randf_range(3.6, 5.4)
+		if l==0:
+			# Continuous vertical core carries the offset housing pods.
+			facet(acc,Vector3(-w*0.19,0,-d*0.16),Vector3(w*0.38,levels*3.55,d*0.32),skin.rim)
+			facet(acc,Vector3(-w*0.33,0,-d*0.5),Vector3(w*0.66,3.4,d*0.5),skin.dark)
+		if l>0:
+			for corner in [-1,1]:
+				var cx:float=ox+hw*(0.5+0.24*corner)
+				for j in 4:
+					Vox.box(acc,Vector3(cx-0.18,y-0.22*(j+1),oz+hd*0.11*j),Vector3(0.36,0.22,hd*(1.0-0.22*j)),skin.rim if j%2 else skin.trim,true)
+		for side in [-1,1]:
+			var zz: float=oz+hd*(0.5+side*0.23)
+			Vox.box(acc, Vector3(ox-0.134,y,zz),Vector3(hw+0.268,0.28,0.31),skin.trim,true)
 		facet(acc, Vector3(ox, y, oz), Vector3(hw, lh, hd), D.shade(col, 0.9 + l * 0.05))
 		windows(ox, oz, hw, hd, y, lh, 0.45)
 		# a stripe and a pipe run
@@ -852,14 +1141,14 @@ func s_zig(w:float, d:float, h:float, col:int) -> float:
 	for k in steps:
 		var f = 1.0 - float(k) / steps * 0.75
 		facet(acc, Vector3(-w / 2 * f, k * sh, -d / 2 * f), Vector3(w * f, sh, d * f), D.shade(col, 1.0 - k * 0.04))
-		Vox.box(em, Vector3(-w * 0.26 * f, k * sh + sh - 0.4, -d / 2 * f - 0.05), Vector3(w * f * 0.52, 0.2, 0.1), win_cols[0])
+		skin.terraces(w*f,d*f,sh,col,k*sh)
 	return h + 1.0
 
 func s_spire(w:float, d:float, h:float, col:int) -> float:
 	var pod = r.randf_range(6, 10)
 	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, pod, d), D.shade(col, 0.85))
 	windows(-w / 2, -d / 2, w, d, 0, pod)
-	var nw = minf(w, d) * 0.4
+	var nw = minf(w, d) * (0.36+0.023*(elevation%5))
 	facet(acc, Vector3(-nw / 2, pod, -nw / 2), Vector3(nw, h, nw), col)
 	windows(-nw / 2, -nw / 2, nw, nw, pod, h, 0.4)
 	# fins up the needle
@@ -867,23 +1156,34 @@ func s_spire(w:float, d:float, h:float, col:int) -> float:
 		Vox.box(acc, Vector3(s2 * nw / 2 - (0.4 if s2 < 0 else 0.0), pod, -0.2), Vector3(0.4, h * 0.85, 0.4), accent)
 	# Tapered side wings and stepped caps break up the shaft.
 	for side in [-1,1]:
-		var rise: float = h * (0.66 if side<0 else 0.42)
+		var rise: float = h * (0.49 + 0.21*sin(elevation*1.8+side*1.3))
 		for j in 3:
 			var dx: float = side*(nw*0.5 + j*nw*0.16)
 			var wing_h := rise * (1.0 - j*0.21)
 			Vox.box(acc,Vector3(dx-nw*0.105,pod,-nw*0.26),Vector3(nw*0.21,wing_h,nw*0.52),D.shade(col,0.54+j*0.11))
 			Vox.box(acc,Vector3(dx-nw*0.105,pod+wing_h,-nw*0.27),Vector3(nw*0.21,0.64,nw*0.54),accent)
-			Vox.box(acc,Vector3(dx-0.08,pod,-nw*0.26-0.11),Vector3(0.16,wing_h,0.14),0x354150)
+			for sign_z in [-1,1]:
+				var fz:float=sign_z*nw*0.26
+				skin.frame(0 if sign_z<0 else 1,Vector3(dx,pod,0),0,nw*0.52)
+				var stories:=maxi(1,roundi(wing_h/3.86))
+				for story in stories:
+					skin.stamp("pier",0,story*wing_h/stories,nw*0.148,wing_h/stories,0.09,0.24)
+				Vox.box(acc,Vector3(dx-0.13,pod,fz-0.09),Vector3(0.26,wing_h,0.18),skin.dark)
+				for clip in range(1,int(wing_h/3.6)):
+					Vox.box(acc,Vector3(dx-0.21,pod+clip*3.6,fz-0.14),Vector3(0.42,0.19,0.28),skin.trim,true)
 	for j in 3:
 		var radius: float = nw*(0.44-j*0.105)
 		facet(acc,Vector3(-radius,pod+h+j*1.2,-radius),Vector3(radius*2,1.2,radius*2),D.shade(accent,0.83+j*0.08))
-	var y = pod + h * 0.3
+	var y = pod + h * (0.22+0.046*(elevation%4))
 	while y < pod + h - 4:
 		facet(acc, Vector3(-nw / 2 - 1.0, y, -nw / 2 - 1.0), Vector3(nw + 2.0, 0.6, nw + 2.0), accent)
 		facet(acc, Vector3(-nw / 2 - 1.05, y + 0.6, -nw / 2 - 1.05), Vector3(nw + 2.1, 0.12, nw + 2.1), win_cols[0])
-		y += h * 0.25
-	beacon(0, pod + h, 0, win_cols[0] if se.hub == "umbral" else 0xff4040)
-	return pod + h + 8.0
+		# A glazed observation gallery with a metal fascia beneath each projecting deck.
+		facet(acc,Vector3(-nw/2-0.62,y-1.72,-nw/2-0.62),Vector3(nw+1.24,1.72,nw+1.24),skin.pane)
+		facet(acc,Vector3(-nw/2-0.78,y-1.91,-nw/2-0.78),Vector3(nw+1.56,0.19,nw+1.56),skin.trim)
+		y += h * (0.22+0.055*(elevation%3))
+	beacon(0, pod + h + 3.6, 0, win_cols[0] if se.hub == "umbral" else 0xff4040)
+	return pod + h + 10.4
 
 func s_works(w:float, d:float, col:int) -> float:
 	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w * 0.6, 7, d), D.shade(col, 0.85))
@@ -892,7 +1192,12 @@ func s_works(w:float, d:float, col:int) -> float:
 	while x < -w / 2 + w * 0.6 - 2:
 		for j in 4:
 			Vox.box(acc, Vector3(x + j * 0.55, 7, -d * 0.39), Vector3(0.55, 0.6 + j * 0.55, d * 0.78), D.shade(col, 0.75))
-		Vox.box(em, Vector3(x + 2.2, 7, -d * 0.39), Vector3(0.1, 2.25, d * 0.78), win_cols[0])
+		Vox.box(acc, Vector3(x + 2.2, 7, -d * 0.39), Vector3(0.1, 2.25, d * 0.78), skin.pane)
+		skin.frame(3,Vector3(x+2.3,7,0),0,0)
+		for idx in 5:
+			skin.stamp("stall",(idx-2)*d*0.156,0,d*0.156,2.25,0,0.19)
+		skin.frame(0,Vector3(x+1.1,7,-d*0.39),0,0)
+		skin.stamp("grille",0.53,0,1.05,1.53,0,0.23)
 		x += 3.0
 	# tanks and a chimney
 	disc(acc, Vector3(w * 0.25, 0, -d * 0.2), minf(3.5, d * 0.2), 9.0, 0x9aa0a8)
@@ -900,16 +1205,19 @@ func s_works(w:float, d:float, col:int) -> float:
 	Vox.box(acc, Vector3(-w / 2 + 1, 0, d / 2 - 3), Vector3(1.6, 18, 1.6), 0x5a5a62)
 	Vox.box(em, Vector3(-w / 2 + 1, 18, d / 2 - 3), Vector3(1.6, 0.6, 1.6), 0xff8a3a)
 	Vox.box(acc, Vector3(-w / 2 + w * 0.6, 4, -0.4), Vector3(w * 0.4, 0.8, 0.8), 0x7a808a)
+	skin.works(w,d)
 	return 19.0
 
 func s_hut(w:float, d:float, col:int) -> float:
 	var rad = minf(w, d) * 0.42
 	disc(acc, Vector3.ZERO, rad, 3.4, col)
+	skin.banded_round(rad,3.4)
 	var y := 3.4
 	var rr = rad + 0.8
 	var thatch: int = D.shade(accent, 0.9)
 	while rr > 0.6:
 		disc(acc, Vector3(0, y, 0), rr, 0.7, thatch)
+		skin.belt(rr,y,0.69,"shingle",maxi(8,ceili(rr*3.3)))
 		y += 0.7
 		rr -= 0.9
 	Vox.box(acc, Vector3(-0.8, 0, -rad - 0.05), Vector3(1.6, 2.4, 0.15), 0x3a2a22)
@@ -920,6 +1228,7 @@ func s_adobe(w:float, d:float, col:int) -> float:
 	var h = r.randf_range(4, 7)
 	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, h, d), col)
 	facet(acc, Vector3(-w / 2 - 0.2, h, -d / 2 - 0.2), Vector3(w + 0.4, 0.8, d + 0.4), D.shade(col, 1.1))
+	skin.cottage(w,d,h,0.0,false)
 	# roof beams poking out
 	for k in 5:
 		Vox.box(acc, Vector3(-w * 0.26 + k * w * 0.12, h - 1.0, -d / 2 - 0.8), Vector3(0.35, 0.35, 0.8), 0x6a4a2a)
@@ -940,6 +1249,7 @@ func s_igloo(w:float, d:float) -> float:
 		disc(acc, Vector3(0, y, 0), rr, 0.9, 0xe8f0f8 if int(y) % 2 == 0 else 0xd8e4f0)
 		y += 0.9
 		rr *= 0.86
+	skin.banded_round(minf(w,d)*0.45,y,true)
 	Vox.box(acc, Vector3(-1.0, 0, -minf(w, d) * 0.45 - 1.6), Vector3(2.0, 2.0, 2.0), 0xe0eaf4)
 	Vox.box(em, Vector3(-0.5, 0.2, -minf(w, d) * 0.45 - 1.65), Vector3(1.0, 1.4, 0.06), 0xffc070)
 	return y
@@ -953,12 +1263,14 @@ func s_stilt(w:float, d:float, col:int) -> float:
 	var y = deck + 3.6
 	for k in 4:
 		facet(acc, Vector3(-w / 2 + k * 0.9, y + k * 0.7, -d / 2), Vector3(w - k * 1.8, 0.7, d), D.shade(accent, 0.9 - k * 0.05))
+	skin.cottage(w-2,d-2,3.2,3.4,false)
 	# ladder
-	for k in 4:
-		Vox.box(acc, Vector3(-0.6, k * 0.8, -d / 2 - 0.4), Vector3(1.2, 0.15, 0.3), 0x6a4a2a)
+	for k in 9:
+		Vox.box(acc, Vector3(-0.6, k * 0.36, -d / 2 - 0.4), Vector3(1.2, 0.15, 0.3), 0x6a4a2a)
 	return y + 3.0
 
-func s_bunker(w:float, d:float, col:int) -> float:
+func s_bunker(w:float,d:float,col:int) -> float:
+	skin.cottage(w,d,3.6,0,true)
 	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, 3.6, d), D.shade(col, 0.8))
 	facet(acc, Vector3(-w / 2 + 1, 3.6, -d / 2 + 1), Vector3(w - 2, 1.2, d - 2), D.shade(col, 0.7))
 	Vox.box(em, Vector3(-w * 0.26, 2.0, -d / 2 - 0.06), Vector3(w * 0.52, 0.4, 0.06), win_cols[0])
@@ -970,15 +1282,24 @@ func landmark() -> void:
 	sf.plaza = Vector2.ZERO
 	var kind: String = se.kind
 	if kind == "core":
+		var observatory=BuildingDetail.new(acc,em,0,0x9b8972,0x304953,0xcfa670)
+		observatory.relief=relief
+		observatory.parent=sf.root
 		# Core observatory: three stepped sky decks around a fluted spindle.
 		for j in 12:
 			var rad := 15.8 - sqrt(float(j))*3.15
 			var height := 14.0 + j*0.45
 			var y := 14.0*j + 0.225*j*(j-1)
+			for row in 4:
+				observatory.belt(rad,y+row*height/4,height/4,"stall" if row<3 else "frieze",36)
 			disc(acc, Vector3(0,y,0),rad,height,0x585156 if j%3==0 else 0x9b8972)
 			for k in 12:
 				var a := TAU*k/12
 				var p := Vector3(cos(a)*rad,y,sin(a)*rad)
+				observatory.out=Vector3(cos(a),0,sin(a))
+				observatory.along=Vector3.UP.cross(observatory.out)
+				observatory.origin=p
+				for row in 4:observatory.stamp("pier",0,row*height/4,1.22,height/4,0.72,0.47)
 				Vox.box(acc,p-Vector3(0.65,0,0.65),Vector3(1.3,height,1.3),0xcfa670 if k%3 else 0x304953)
 			if j%4 == 2:
 				for band in 5:
@@ -1143,6 +1464,12 @@ func temple_altar(front:float, tint:int) -> void:
 	Vox.box(acc,Vector3(-3.77,top-0.06,front+1.86),Vector3(7.54,1.08,0.1),0x283647 if bright else 0x231626,true)
 	mark_rot(Vector2(0,front),0,8,3.8,top+6,true)
 	sf.doors.append({"kind":"hub","pos":altar,"name":D.FAC[se.hub].cap,"front":Vector3(0,0,front+1)})
+	# the way up to the sanctuary's halls
+	var lift_p := altar + Vector3(4.2, 0, 0.8)
+	for k in 12:
+		var a := k * TAU / 12.0
+		Vox.box(em, lift_p + Vector3(cos(a) * 1.4 - 0.12, 0.2, sin(a) * 1.4 - 0.12), Vector3(0.24, 0.04, 0.24), D.FAC[se.hub].col)
+	sf.props_i.append({"pos": lift_p, "id": "sanctum", "txt": "Ascend to the sanctuary halls", "shop": ""})
 	put_sign(Vector3(0,top+0.48,front+2.0),Vector3.BACK,D.FAC[se.hub].cap.to_upper(),0xe3c595)
 	for z in [-9,2]:
 		var light := OmniLight3D.new()
@@ -1294,6 +1621,10 @@ func frontage(kind:String, w:float, h:float, z:float, wall_c:int) -> void:
 		Vox.box(acc,Vector3(-5.75+j*0.62,6.39,z-0.44),Vector3(0.32,0.21,0.47),brass if j%3==0 else stone)
 
 func build_shop(kind:String, lot:Dictionary) -> void:
+	district(lot.c)
+	if chorus.is_empty():
+		build_shop_styled(kind, lot)
+		return
 	choose_section(posmod(SHOP_ORDER.find(kind), 8))
 	var first: int = sf.root.get_child_count()
 	var b = begin(lot)
@@ -1399,6 +1730,70 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	for pr in props.get(kind, []):
 		sf.props_i.append({"pos": to_w.call(pr[0]), "id": pr[1], "txt": pr[2], "shop": kind if kind != "yard" else "ship"})
 
+## Shops in every town except the novelty system: architecture from ShopStyle (by planet,
+## faction and city), the counter and fit-out shared with the classic storefront.
+func build_shop_styled(kind:String, lot:Dictionary) -> void:
+	var first: int = sf.root.get_child_count()
+	var b = begin(lot)
+	cur_lot = lot
+	cur_b = b
+	var ss = ShopStyle.new(self)
+	var style: String = ss.choose(kind)
+	var w: float = lot.w
+	var d: float = lot.d
+	var h: float = ShopStyle.STYLE_H[style] + (1.6 if kind == "hub" else 0.0)
+	var c: int = sf.shop_col(kind)
+	var ex: Dictionary = ss.exterior(w, d, h)
+	for rect in ex.rects:
+		mark_local(lot, b, rect.position.x, rect.position.y, rect.size.x, rect.size.y, h)
+	# the counter across the back, shopkeeper behind it
+	var cz = d / 2 - 4.2
+	var counter_c: int = {"neon": 0xe8eaee, "temple": 0xeae6dc, "container": 0x5a6068, "bunker": 0x4a4c52,
+		"frost": 0x8a6a4a, "dome": ss.P.trim, "tent": 0x8a6a3a, "adobe": D.shade(ss.P.wall, 0.85)}.get(style, D.shade(ss.P.wood, 0.9))
+	facet(acc, Vector3(-4, 0, cz), Vector3(8, 1.1, 1.2), counter_c)
+	facet(acc, Vector3(-4.1, 1.1, cz - 0.1), Vector3(8.2, 0.12, 1.4), ss.P.trim if style in ["temple", "neon", "dome"] else D.shade(ss.P.wood, 1.25))
+	if style == "neon":
+		Vox.box(em, Vector3(-4, 0.05, cz - 0.08), Vector3(8, 0.06, 0.06), ss.P.accent, true)
+	shop_fitout(kind, w, d, h, cz, ss)
+	shop_decor(kind, w, d, h, c)
+	ss.interior_props(w, d, h, cz)
+	if kind == "hub":
+		# a lift up to the sanctuary's halls, in the back corner
+		var lp := Vector3(-7.0, 0, d / 2 - 3.0)
+		for k in 12:
+			var a := k * TAU / 12.0
+			Vox.box(em, lp + Vector3(cos(a) * 1.2 - 0.12, 0.22, sin(a) * 1.2 - 0.12), Vector3(0.24, 0.04, 0.24), D.FAC[se.hub].col)
+		Vox.box(acc, lp + Vector3(-1.3, 0.2, 1.2), Vector3(2.6, 3.6, 0.3), ss.P.trim)
+		Vox.box(em, lp + Vector3(-0.8, 1.0, 1.15), Vector3(1.6, 2.2, 0.04), D.FAC[se.hub].col)
+	end_local()
+	var roof_extra: float = {"dome": 4.6, "tent": 4.2, "timber": 4.0, "temple": 3.6, "neon": 3.4, "bunker": 1.2, "frost": 1.6, "adobe": 0.9, "container": 1.6}.get(style, 0.6)
+	if kind == "hub":
+		roof_extra = 24.0
+	mark_rot(lot.c, lot.ang, w, d, h + roof_extra, true)
+	mark_local(lot, b, -4, cz, 8, 1.2, 1)
+	set_ceil_local(lot, b, -w / 2 + 0.6, -d / 2 + 0.6, w - 1.2, d - 1.2, h - 0.95)
+	var to_w = func(lp:Vector3) -> Vector3:
+		var wp: Vector3 = b * lp
+		return Vector3(lot.c.x + wp.x, 0, lot.c.y + wp.z)
+	var front: Vector3 = to_w.call(Vector3(0, 0, -d / 2 - 2.0))
+	var keeper: Vector3 = to_w.call(Vector3(0, 0, cz + 2.2))
+	var counter_front: Vector3 = to_w.call(Vector3(0, 0, cz - 1.0))
+	var fwd: Vector3 = b * Vector3(0, 0, -1)
+	sf.doors.append({"kind": kind, "pos": counter_front, "name": sf.shop_name(kind), "front": front, "keeper": keeper, "face": fwd, "style": style})
+	sf.shop_rooms.append({"kind": kind, "c": lot.c, "basis": b, "w": w, "d": d, "keeper": keeper, "face": fwd, "to_w": to_w, "h": h, "style": style})
+	var sign_at: Vector3 = to_w.call(Vector3(0, 0, ex.sign_z)) + Vector3(0, ex.sign_y, 0) + fwd * 0.04
+	put_sign(sign_at, fwd, sf.shop_name(kind).to_upper(), ex.sign_c)
+	gather_signs(first)
+	var props = {"cantina": [[Vector3(w / 2 - 1.5, 0, d / 2 - 4.4), "jukebox", "Play the jukebox"], [Vector3(-2.5, 0, cz - 1.0), "drink", "Order a drink (5 cr)"],
+			[Vector3(-w / 2 + 4, 0, -d / 2 + 5.4), "seat", "Sit down"], [Vector3(w / 2 - 4, 0, -d / 2 + 5.4), "seat", "Sit down"]],
+		"market": [[Vector3(-2.6, 0, cz - 1.85), "haggle", "Haggle with the stall owner"]],
+		"armory": [[Vector3(w / 2 - 2.4, 0, -d / 2 + 6), "rack", "Browse the weapon rack"]],
+		"bounty": [[Vector3(-w / 2 + 1.8, 0, -d / 2 + 4), "board", "Read the bounty board"]],
+		"sage": [[Vector3(0, 0, -1.0), "meditate", "Meditate with the sage"]],
+		"hub": [[Vector3(0, 0, -1.0), "meditate", "Meditate in the circle"], [Vector3(-7.0, 0, d / 2 - 3.0), "sanctum", "Ride up to the sanctuary halls"]]}
+	for pr in props.get(kind, []):
+		sf.props_i.append({"pos": to_w.call(pr[0]), "id": pr[1], "txt": pr[2], "shop": kind if kind != "yard" else "ship"})
+
 func put_sign(p:Vector3, fwd:Vector3, txt:String, c:int) -> void:
 	var lab := Label3D.new()
 	lab.text = txt
@@ -1428,7 +1823,7 @@ func shop_label(txt:String, at:Vector3, normal:Vector3, color:int, size:float) -
 	sf.root.add_child(lab)
 	return lab
 
-func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
+func shop_fitout(kind:String, w:float, d:float, h:float, cz:float, ss = null) -> void:
 	var c: int = sf.shop_col(kind)
 	var back := d / 2 - 0.82
 	var lot := {"c": Vector2(acc.xf.origin.x, acc.xf.origin.z)}
@@ -1437,8 +1832,12 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 	var wood := 0x965333 if trade else 0x4c6470
 	var edge := 0xd19857 if trade else 0xb67039
 	var panel := 0x222a3b
-	# Repeated curved trusses over the shop floor.
-	for bay in 3:
+	if ss != null:
+		wood = ss.P.wood
+		edge = ss.P.trim
+		panel = D.shade(ss.P.lo, 0.55)
+	# Repeated curved trusses over the shop floor (the classic storefront; styled shops have their own ceiling).
+	for bay in (3 if ss == null else 0):
 		var z := (bay - 1) * (d - 5) / 2
 		for side in [-1, 1]:
 			for i in 5:
@@ -1480,7 +1879,7 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 	# Tiled runner and inlaid brass borders. Both deck and city floors are supported.
 	var fy := 0.035 if sf.is_interior() else 0.206
 	var start := -d/2+0.78
-	for i in floori((cz-start)/0.7):
+	for i in (floori((cz-start)/0.7) if ss == null else 0):
 		for j in 6:
 			var xx := (j-3)*0.68
 			var tile := 0x974830 if trade else 0x344959
@@ -1493,10 +1892,21 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 		Vox.box(acc,Vector3(-3.05,y,cz-0.14),Vector3(6.1,0.09,0.16),edge)
 	Vox.box(acc,Vector3(1.55,1.1,cz+0.2),Vector3(0.88,0.72,0.38),panel)
 	Vox.box(em,Vector3(1.64,1.4,cz+0.18),Vector3(0.7,0.32,0.03),0x457270)
+	# Mechanical till keys, receipt slot and brass pulls on the counter.
+	for j in 7:
+		for k in 2:
+			Vox.box(acc,Vector3(1.63+j*0.109,1.16+k*0.083,cz+0.137),Vector3(0.083,0.069,0.071),0xc46541 if j==6 else 0xe5cfac)
+	for line in 3:
+		Vox.box(acc,Vector3(1.7,1.442+line*0.078,cz+0.168),Vector3(0.21+line*0.14,0.026,0.014),0xd4e6b4)
+	for i in 5:
+		Vox.box(acc,Vector3(-2.64+i*1.2,0.61,cz-0.158),Vector3(0.47,0.122,0.062),0x422d27)
+		Vox.box(acc,Vector3(-2.58+i*1.2,0.65,cz-0.2),Vector3(0.35,0.046,0.057),edge)
 	var lamp := OmniLight3D.new()
 	lamp.position = acc.xf * Vector3(0, 4.8, 0)
 	lamp.omni_range = 12.0
 	lamp.light_color = Color(1.0,0.80,0.60) if trade else Color(0.87,0.93,1.0)
+	if ss != null:
+		lamp.light_color = ss.P.light
 	lamp.light_energy = 5.2
 	lamp.distance_fade_enabled = true
 	lamp.distance_fade_begin = 25.0
@@ -1527,6 +1937,9 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 							Vox.box(acc, Vector3(x - 0.85, y, z - 1.44), Vector3(1.7, 0.12, 2.88), 0x926646)
 							for j in 5:
 								var p := Vector3(x - 0.46, y + 0.12, z - 1.28 + j * 0.53)
+								var tag_x: float = x-side*0.893
+								Vox.box(acc,Vector3(tag_x-0.02,y+0.008,p.z+0.06),Vector3(0.04,0.105,0.246),0xd6c29b)
+								Vox.box(acc,Vector3(tag_x-side*0.024-0.007,y+0.045,p.z+0.1),Vector3(0.014,0.034,0.137),0x55392f)
 								match good.id:
 									"water":
 										Vox.box(acc, p, Vector3(0.68, 0.54, 0.36), good.c)
@@ -1564,6 +1977,10 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 							var ht := 1.1 + 0.32 * ((idx + j) % 5)
 							Vox.box(acc, p, Vector3(1, ht, 0.72), 0x607488)
 							Vox.box(acc, p + Vector3(-0.03, ht - 0.4, -0.03), Vector3(1.06, 0.16, 0.78), c)
+							for j2 in 6:
+								Vox.box(acc,p+Vector3(0.5-side*0.523-0.029,0.14+j2*0.089,0.112),Vector3(0.058,0.047,0.502),0x22303d)
+							for band in [0.07,0.61]:
+								Vox.box(acc,p+Vector3(0.5-side*0.56-0.037,0.04,band),Vector3(0.074,ht-0.11,0.057),0xa58052)
 							Vox.box(acc, p + Vector3(0.23, ht, 0.12), Vector3(0.54, 0.26, 0.48), panel)
 				shop_label(caption.to_upper(), Vector3(x - side * 0.87, 3.9, z), Vector3.LEFT * side, 0xffefd6, minf(0.34, 3.4 / caption.length()))
 	if kind == "dealer":
@@ -1597,6 +2014,19 @@ func shop_decor(kind:String, w:float, d:float, h:float, c:int) -> void:
 				var z = -d / 2 + 4 + (k / 2) * 6
 				disc(acc, Vector3(x, 0, z), 1.2, 1.0, 0x5a3a2a)
 				Vox.box(em, Vector3(x - 0.15, 1.0, z - 0.15), Vector3(0.3, 0.3, 0.3), 0xff9a5a)
+				# three stools round each table
+				for j in 3:
+					var sa: float = j * TAU / 3.0 + k
+					var stx: float = x + cos(sa) * 1.5
+					var stz: float = z + sin(sa) * 1.5
+					Vox.box(acc, Vector3(stx - 0.08, 0.2, stz - 0.08), Vector3(0.16, 0.26, 0.16), 0x2a2a2e)
+					Vox.box(acc, Vector3(stx - 0.25, 0.46, stz - 0.25), Vector3(0.5, 0.08, 0.5), 0x7a3a2a)
+			# bar stools
+			for j2 in 4:
+				var sbx: float = -3.0 + j2 * 2.0
+				var sbz: float = d / 2 - 4.2 - 0.95
+				Vox.box(acc, Vector3(sbx - 0.08, 0.2, sbz - 0.08), Vector3(0.16, 0.26, 0.16), 0x2a2a2e)
+				Vox.box(acc, Vector3(sbx - 0.25, 0.46, sbz - 0.25), Vector3(0.5, 0.08, 0.5), 0x7a3a2a)
 			# the jukebox
 			Vox.box(acc, Vector3(w / 2 - 2.2, 0, d / 2 - 3.0), Vector3(1.4, 2.2, 1.0), 0x3a2a4a)
 			Vox.box(em, Vector3(w / 2 - 2.1, 0.8, d / 2 - 3.06), Vector3(1.2, 1.0, 0.06), 0xff5ad0)
@@ -1615,19 +2045,87 @@ func shop_decor(kind:String, w:float, d:float, h:float, c:int) -> void:
 				var a = k * TAU / 6.0
 				Vox.box(em, Vector3(cos(a) * 3.0 - 0.1, 0.2, -1.0 + sin(a) * 3.0 - 0.1), Vector3(0.2, 0.6, 0.2), 0xffd27a)
 		"relic":
-			for k in 5:
-				Vox.box(acc, Vector3(-w / 2 + 2 + k * 2.6, 0, -d / 2 + 3), Vector3(1.0, 1.1, 1.0), 0x4a3a2a)
-				Vox.box(em, Vector3(-w / 2 + 2.3 + k * 2.6, 1.1, -d / 2 + 3.3), Vector3(0.4, 0.4, 0.4), [0x9ee7ff, 0xffd27a, 0xc58ae0, 0x7dd06a, 0xff5a5a][k])
+			for k in 6:
+				var cx: float = (1.0 if k>2 else -1.0)*(w/2-2.45)
+				var center := Vector3(cx,0,-d/2+2.68+2.21*(k%3))
+				for j in 5:
+					var r := 0.38 if j in [1,2,3] else 0.61
+					Vox.box(acc,center+Vector3(-r,0.21+j*0.19,-r),Vector3(2*r,0.19,2*r),0x6a483c if j%2 else 0xb58958)
+				for j in 7:
+					var r := 0.26-0.052*absf(3-j)
+					Vox.box(em if j==3 else acc,center+Vector3(-r,1.16+j*0.106,-r),Vector3(2*r,0.106,2*r),[0x6798b5,0xc79643,0x9468a1,0x589469,0xb65962,0x81a299][k])
 		"hub":
 			var fc: int = D.FAC[se.hub].col
 			for s2 in [-1.0, 1.0]:
 				for k in 3:
 					Vox.box(acc, Vector3(s2 * (w / 2 - 3) - 0.5, 0, -d / 2 + 3 + k * 5), Vector3(1.0, h, 1.0), D.shade(D.FAC[se.hub].robe, 0.9))
 					Vox.box(em, Vector3(s2 * (w / 2 - 3) - 0.55, h - 2, -d / 2 + 3 + k * 5 - 0.05), Vector3(1.1, 0.3, 1.1), fc)
-			disc(em, Vector3(0, 0.2, -1.0), 2.2, 0.05, fc)
+			disc(acc,Vector3(0,0.2,-1.0),2.2,0.065,0x344454 if se.hub=="lumen" else 0x431d32)
+			for j in 32:
+				var axis := Vector3(cos(j*TAU/32),0,sin(j*TAU/32))
+				for ring in [0.91,1.84]:
+					Vox.box(em if j%4==0 else acc,Vector3(-0.085,0.271,-1.085)+axis*ring,Vector3(0.17,0.034,0.17),fc if j%4==0 else 0xb28b55)
+
+# Use an independent seed so decoration never shifts discoveries or shop locations.
+func landscape() -> void:
+	var plants: Array = pt.trees
+	if plants.is_empty() or pt.get("ocean",false): return
+	var rng = D.rng(int(se.seed)+84731)
+	var groups := {}
+	var brush := []
+	var sparse: bool = se.pt in ["ice","lava","barren","desert"]
+	for n in int(half*1.45):
+		if sf.slice_due(): await sf.next_slice()
+		var center := Vector2.from_angle(rng.randf()*TAU)*rng.randf_range(plaza_r+5,half+18)
+		for j in (3 if sparse else 6):
+			var p := center+Vector2.from_angle(rng.randf()*TAU)*rng.randf_range(0,11)
+			if p.length()<plaza_r+4 or p.length()>half+21 or p.y>half-12: continue
+			var free := true
+			for dz in range(-2,3):
+				for dx in range(-2,3):
+					if is_road(floori(p.x)+dx,floori(p.y)+dz):
+						free=false
+						break
+				if not free: break
+			if not free: continue
+			for parcel in parcels:
+				var delta: Vector2=p-parcel.c
+				if absf(delta.dot(parcel.u))<parcel.x.length()+1.8 and absf(delta.dot(parcel.v))<parcel.z.length()+1.8:
+					free=false
+					break
+			if not free: continue
+			if not sparse and j>=2:
+				var angle: float = rng.randf()*TAU
+				for k in 3:
+					var offset := Vector2.from_angle(angle+k*2.1)*0.66
+					var size: float = rng.randf_range(0.57,1.19)
+					brush.append(Transform3D(Basis(Vector3.UP,angle+k).scaled(Vector3.ONE*size),Vector3(p.x+offset.x,-0.08,p.y+offset.y)))
+				continue
+			var kind: String = plants[rng.randi_range(0,plants.size()-1)]
+			var scale_factor: float = rng.randf_range(0.61,1.04) if j<2 else rng.randf_range(0.29,0.57)
+			var height: float = {"pine":8,"snowpine":8,"bigtree":10,"oak":7,"rock":1.8,"shroom":4.5,"cactus":5}.get(kind,6)
+			if not groups.has(kind): groups[kind]=[]
+			var basis := Basis(Vector3.UP,rng.randf()*TAU).scaled(Vector3.ONE*scale_factor)
+			groups[kind].append(Transform3D(basis,Vector3(p.x,-0.07,p.y)))
+			sf.mark(p.x-0.55,p.y-0.55,1.1,1.1,ceili(height*scale_factor))
+	if not brush.is_empty():
+		var bush := Vox.Acc.new()
+		for j in 9:
+			var x := sin(j*4.1)*0.46
+			var z := cos(j*4.1)*0.35
+			var high := 0.29+0.126*(j%3)
+			Vox.box(bush,Vector3(x-0.14,0,z-0.15),Vector3(0.29,high,0.32),[0x475936,0x54773a,0x789746][j%3])
+			if j%2:
+				Vox.box(bush,Vector3(x-0.055,high,z-0.055),Vector3(0.11,0.086,0.11),0xe6b854 if j%3 else 0xe69a83)
+		sf.multi_regions([Vox.to_mesh(bush),null],brush)
+	for kind in groups:
+		sf.multi_regions(Vox.prop(kind,1),groups[kind])
 
 func street_lamps() -> void:
 	var tf := []
+	var beds := []
+	var foliage := []
+	var species: String = {"desert":"cactus","lava":"spike","ice":"snowpine","barren":"crystal","ocean":"coral","jungle":"bigtree"}.get(se.pt,"oak")
 	for s1 in subs:
 		var L: float = (s1.b - s1.a).length()
 		var dir: Vector2 = (s1.b - s1.a) / maxf(0.01, L)
@@ -1635,7 +2133,12 @@ func street_lamps() -> void:
 		var t := 10.0
 		while t < L - 6.0:
 			var p: Vector2 = s1.a + dir * t + nrm * (s1.w / 2.0 + 2.2)
-			var entry := false
+			var entry := p.length()<plaza_r+1
+			for other in subs:
+				if other.a==s1.a and other.b==s1.b: continue
+				if Geometry2D.get_closest_point_to_segment(p,other.a,other.b).distance_to(p)<other.w*0.5+1:
+					entry=true
+					break
 			for door in sf.doors:
 				if p.distance_to(Vector2(door.front.x,door.front.z)) < 3.5:
 					entry = true
@@ -1643,4 +2146,43 @@ func street_lamps() -> void:
 			if not entry and sf.hgt(p.x, p.y) == 0 and sf.ceil_at(p.x, p.y) == 0:
 				tf.append(Transform3D(Basis.IDENTITY, Vector3(p.x, 0, p.y)))
 			t += 28.0
-	sf.multi(Vox.prop("lamp"), tf)
+		if se.kind=="village": continue
+		# Opposite the lamps, inset the planters into the outer sidewalk.
+		for idx in range(17,int(L)-12,26):
+			var p: Vector2=s1.a+dir*idx-nrm*(s1.w*0.5+1.65)
+			if p.length()<plaza_r+2 or p.y>half-8 or p.length()>half+2: continue
+			var clear := true
+			for other in subs:
+				if other.a==s1.a and other.b==s1.b: continue
+				if Geometry2D.get_closest_point_to_segment(p,other.a,other.b).distance_to(p)<other.w*0.5+3.6:
+					clear=false
+					break
+			if not clear: continue
+			for door in sf.doors:
+				if p.distance_to(Vector2(door.front.x,door.front.z))<6: clear=false
+			for step in [-2,0,2]:
+				var q: Vector2 = p+dir*step
+				if sf.hgt(q.x,q.y)>0 or sf.ceil_at(q.x,q.y)>0: clear=false
+			if not clear: continue
+			var rot := Basis(Vector3.UP,-dir.angle())
+			beds.append(Transform3D(rot,Vector3(p.x,0.12,p.y)))
+			var scale_tree := 0.61+0.13*sin(p.x+p.y)
+			foliage.append(Transform3D(rot.scaled(Vector3.ONE*scale_tree),Vector3(p.x,0.53,p.y)))
+			sf.mark(p.x-0.38,p.y-0.38,0.76,0.76,ceili(scale_tree*float({"bigtree":10,"snowpine":8,"cactus":5,"coral":3.5}.get(species,7))+0.6))
+	sf.multi_regions(Vox.prop("lamp"), tf)
+	if beds.is_empty(): return
+	var bed := Vox.Acc.new()
+	Vox.box(bed,Vector3(-1.76,0,-0.63),Vector3(3.52,0.41,1.26),0x534339)
+	for side in [-1,1]:
+		var z: float = side*0.64
+		for j in 9:
+			Vox.box(bed,Vector3(-1.8+j*0.4,0.05,z-0.102),Vector3(0.387,0.34,0.204),D.shade(0x806149,0.85+j%3*0.08))
+		Vox.box(bed,Vector3(-1.84,0.39,z-0.128),Vector3(3.68,0.087,0.256),0xb69a71)
+		Vox.box(bed,Vector3(side*1.71-0.093,0,-0.68),Vector3(0.186,0.44,1.36),0x4c504b)
+		for k in 3:
+			Vox.box(bed,Vector3(side*1.24-0.43,0.432,k*0.276-0.411),Vector3(0.86,0.068,0.25),0x9e6740)
+		for k in 7:
+			var x: float = side*(0.36+k*0.067)
+			Vox.box(bed,Vector3(x,0.41,z*0.55),Vector3(0.108,0.13+0.064*(k%3),0.116),0x81904c if k%2 else 0x587448)
+	sf.multi_regions([Vox.to_mesh(bed),null],beds)
+	sf.multi_regions(Vox.prop(species,2),foliage)

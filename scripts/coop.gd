@@ -183,7 +183,9 @@ func update_avatar(id:int, dt:float) -> void:
 			for i in Anim.KEYS.size():
 				pose[Anim.KEYS[i]] = arr[i]
 			Anim.apply(a.hero, pose, dt, 16.0)
-		a.hero.visible = true
+		# a friend riding a closed-top skimmer is hidden inside it
+		var inside: bool = str(s.get("m", "")) == "car" and Vox.skim_closed(skim)
+		a.hero.visible = not inside
 	elif a.hero != null and is_instance_valid(a.hero):
 		a.hero.visible = false
 

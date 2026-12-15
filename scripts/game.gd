@@ -1,9 +1,9 @@
 extends Node
 ## Autoload "Game": galaxy, player state, economy, jobs, karma, saving and settings.
 
-static var _pf := {}
+var _pf := {}
 ## The game's pixel font (built by tools/pixfont.py): crisp, no smoothing.
-static func pixel_font(bold:bool) -> Font:
+func pixel_font(bold:bool) -> Font:
 	var k = "b" if bold else "r"
 	if _pf.has(k):
 		return _pf[k]
@@ -346,6 +346,7 @@ func load_game() -> bool:
 		return false
 	s = data
 	gen_galaxy(int(s.seed))
+	apply_conquests()
 	if not st.has(str(s.docked)):
 		return false
 	# JSON gives floats: fix ints that matter
@@ -745,6 +746,9 @@ func finish_quest(paid:bool = true) -> void:
 	var q = s.quest
 	if q == null:
 		return
+	if q.has("campaign"):
+		campaign_step_done(q)
+		return
 	if paid and q.reward > 0:
 		s.credits += q.reward
 		toast.emit("Job done! +%s" % D.cr(q.reward), "g")
@@ -765,3 +769,147 @@ func rank_name() -> String:
 		return ""
 	var i = mini(3, int(s.facjobs) / 3)
 	return D.FAC[s.fac].ranks[i]
+
+
+# ------------------------------------------------------------------ ascension and conquest
+## Jobs that finish themselves the moment their objective is met (campaign battles).
+func _process(_dt:float) -> void:
+	if s.is_empty() or s.get("quest") == null:
+		return
+	var q = s.quest
+	if q.get("auto", false) and q.get("state", "") == "return":
+		finish_quest(true)
+
+func enemy_of(f:String) -> String:
+	return "umbral" if f == "lumen" else "lumen"
+
+func is_leader() -> bool:
+	return s.get("leader", "") != "" and s.get("leader", "") == s.get("fac", "")
+
+## Become the head of your faction (after the Trial of Ascension).
+func ascend(f:String) -> void:
+	s.leader = f
+	if not s.has("conquered"):
+		s.conquered = {}
+	toast.emit("You now lead the %s." % D.FAC[f].n, "g")
+	save()
+	changed.emit()
+
+## Re-apply systems you've taken (the galaxy is regenerated from its seed on load).
+func apply_conquests() -> void:
+	for k in s.get("conquered", {}):
+		var i := int(k)
+		if i >= 0 and i < gal.size():
+			flip_system(i, str(s.conquered[k]))
+
+func flip_system(i:int, f:String) -> void:
+	var old: String = str(gal[i].get("fac", ""))
+	gal[i].fac = f
+	for id in st:
+		var se2: Dictionary = st[id]
+		if int(se2.sys) == i and se2.get("hub", "") != "" and se2.hub != f:
+			se2.hub = f
+	if old != "" and old != f:
+		gal[i].danger = maxi(1, int(gal[i].get("danger", 1)) - 1)
+
+## Enemy-held systems you could march on, nearest first.
+func war_targets() -> Array:
+	var me: String = s.get("leader", "")
+	if me == "":
+		return []
+	var foe := enemy_of(me)
+	var out := []
+	for sy in gal:
+		if str(sy.get("fac", "")) != foe or sy.i == honk_id:
+			continue
+		if campaign_site(sy.i).is_empty():
+			continue
+		out.append(sy)
+	out.sort_custom(func(a, b): return dist_ly(int(s.sys), a.i) < dist_ly(int(s.sys), b.i))
+	return out
+
+## The settlement a campaign is fought over: the system's faction hub if it has one, else its biggest town.
+func campaign_site(i:int) -> Dictionary:
+	var best := {}
+	var score := -1
+	for id in st:
+		var se2: Dictionary = st[id]
+		if int(se2.sys) != i or se2.kind in ["station", "freighter", "deck", "sanctuary"]:
+			continue
+		var sc: int = {"capital": 4, "city": 2, "core": 3, "village": 1}.get(se2.kind, 0) + (3 if se2.get("hub", "") != "" else 0)
+		if sc > score:
+			score = sc
+			best = se2
+	return best
+
+const CAMPAIGN_STEPS = ["Break their fleet", "Storm the garrison", "Topple the governor"]
+
+## Quest for one stage of the campaign to take system i.
+func campaign_quest(i:int, step:int) -> Dictionary:
+	var me: String = s.leader
+	var foe := enemy_of(me)
+	var site := campaign_site(i)
+	var r := D.rng(int(s.seed) + i * 97 + step * 13)
+	var fname: String = D.FAC[foe].n
+	var sysn: String = gal[i].name
+	var q := {"campaign": i, "cstep": step, "good": me == "lumen", "st": site.id, "sys": i, "fac": "", "state": "go", "n": 0,
+		"karma": 0, "reward": 2500 + step * 1500, "auto": true}
+	match step:
+		0:
+			q.t = "pirates"
+			q.tsys = i
+			q.target = "the %s flagship %s" % [fname, D.nm(r, 2, 2)]
+			q.obj = "Destroy %s" % q.target
+			q.text = "Their fleet holds the %s system. Sink the flagship and the rest will scatter." % sysn
+		1:
+			q.t = "clear"
+			q.gang = "%s garrison" % fname
+			q.n = 5
+			q.obj = "Storm the garrison in %s" % site.name
+			q.text = "Land at %s and break the garrison holding the streets." % site.name
+		_:
+			q.t = "duel"
+			q.target = ("Governor " if foe == "umbral" else "High Warden ") + D.who(r)
+			q.obj = "Defeat %s in %s" % [q.target, site.name]
+			q.text = "%s rules %s for the %s. Face them, and the system is ours." % [q.target, site.name, fname]
+	q.title = "Campaign for %s · %s" % [sysn, CAMPAIGN_STEPS[mini(step, 2)]]
+	return q
+
+func start_campaign(i:int) -> void:
+	s.quest = campaign_quest(i, 0)
+	toast.emit("The campaign for %s begins: %s." % [gal[i].name, s.quest.obj], "g")
+	save()
+	changed.emit()
+
+func campaign_step_done(q:Dictionary) -> void:
+	s.credits += int(q.reward)
+	toast.emit("%s complete. +%s" % [q.title, D.cr(int(q.reward))], "g")
+	Sfx.play("quest")
+	var i := int(q.campaign)
+	var step := int(q.cstep) + 1
+	s.jobs += 1
+	if step < 3:
+		s.quest = campaign_quest(i, step)
+		toast.emit("Next: " + s.quest.obj, "g")
+	else:
+		s.quest = null
+		conquer(i)
+	save()
+	changed.emit()
+
+func conquer(i:int) -> void:
+	var me: String = s.leader
+	if not s.has("conquered"):
+		s.conquered = {}
+	s.conquered[str(i)] = me
+	flip_system(i, me)
+	toast.emit("The %s system now flies the banner of the %s!" % [gal[i].name, D.FAC[me].n], "g")
+	if main != null:
+		var left := war_targets().size()
+		var who: String = D.LEADERS[me][1] if me == "lumen" else "Your herald"
+		var lines := [{"who": who, "col": D.FAC[me].col, "text": "%s is ours. Its people will learn our ways." % gal[i].name}]
+		if left == 0:
+			lines.append({"who": who, "col": D.FAC[me].col, "text": "That was the last of them. The galaxy answers to you now."})
+		else:
+			lines.append({"who": who, "col": D.FAC[me].col, "text": "%d of their systems remain. The war table awaits." % left})
+		main.ui.cutscene(lines, me)
