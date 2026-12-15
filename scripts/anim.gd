@@ -1,0 +1,202 @@
+class_name Anim
+## Procedural animation for the jointed voxel people (hero and NPCs).
+## A pose is a set of joint targets; apply() eases every joint toward its target,
+## so states (walk, run, aim, swing, sit, fall) blend into each other smoothly.
+##
+## Angle conventions (character faces +Z):
+##   hip/shoulder rotation.x < 0 swings the limb forward, > 0 backward
+##   knee rotation.x > 0 bends the shin back; elbow rotation.x < 0 bends the forearm up
+##   torso rotation.x > 0 leans forward, rotation.y twists
+##   wR: wrist flex for a held blade (0 = resting grip, ~1.2 = beam carrying straight on from the forearm)
+
+const KEYS = ["hR", "hL", "kR", "kL", "sR", "sL", "eR", "eL", "zR", "zL", "yR", "tx", "ty", "tz", "nx", "ny", "bob", "lift", "wR"]
+
+static func base() -> Dictionary:
+	var d := {}
+	for k in KEYS:
+		d[k] = 0.0
+	return d
+
+## Walk / run / idle cycle. ph = phase (radians), run = 0 walk .. 1 sprint, v = 0 standing .. 1 moving
+static func locomotion(p:Dictionary, ph:float, v:float, run:float, t:float, seed_v:float = 0.0) -> void:
+	var A: float = lerpf(0.5, 0.85, run) * v
+	var s = sin(ph)
+	var c = cos(ph)
+	p.hR = -A * s
+	p.hL = A * s
+	# knees fold while the leg swings forward, stay soft while planted
+	var K: float = lerpf(0.75, 1.35, run) * v
+	p.kR = 0.08 + K * maxf(0.0, -c) * 0.9 + 0.12 * v
+	p.kL = 0.08 + K * maxf(0.0, c) * 0.9 + 0.12 * v
+	p.sR = A * 0.85 * s
+	p.sL = -A * 0.85 * s
+	var E: float = lerpf(0.25, 1.25, run)
+	p.eR = -0.15 - (E * v) - 0.3 * v * maxf(0.0, -s)
+	p.eL = -0.15 - (E * v) - 0.3 * v * maxf(0.0, s)
+	p.zR = 0.06
+	p.zL = 0.06
+	p.tx = 0.03 + 0.16 * run * v
+	p.ty = 0.12 * s * v
+	p.bob = absf(c) * (0.035 + 0.04 * run) * v
+	# idle life: breathing, weight shift, glancing around
+	var idle = 1.0 - v
+	p.tz = sin(t * 0.7 + seed_v) * 0.03 * idle
+	p.ny = sin(t * 0.45 + seed_v * 3.0) * 0.35 * idle + sin(t * 1.3 + seed_v) * 0.05 * idle
+	p.nx = sin(t * 0.33 + seed_v) * 0.08 * idle - 0.04 * run * v
+	p.sR += sin(t * 1.1 + seed_v) * 0.04 * idle
+	p.sL -= sin(t * 1.1 + seed_v) * 0.04 * idle
+	p.lift = sin(t * 2.0 + seed_v) * 0.006 * idle
+
+## Airborne: knees tucked, arms out for balance
+static func airborne(p:Dictionary, vy:float) -> void:
+	var up = clampf(vy / 8.0, -1.0, 1.0)
+	p.hR = -0.7 if up > 0.0 else -0.3
+	p.hL = 0.2 if up > 0.0 else -0.2
+	p.kR = 1.3 if up > 0.0 else 0.5
+	p.kL = 0.5 if up > 0.0 else 0.4
+	p.sR = -0.5
+	p.sL = -0.5
+	p.zR = 0.7
+	p.zL = 0.7
+	p.eR = -0.6
+	p.eL = -0.6
+	p.tx = 0.1
+	p.bob = 0.0
+
+## Landing squash (k = 1 just landed .. 0 recovered)
+static func land(p:Dictionary, k:float) -> void:
+	p.hR -= 0.5 * k
+	p.hL -= 0.5 * k
+	p.kR += 1.0 * k
+	p.kL += 1.0 * k
+	p.tx += 0.25 * k
+	p.bob -= 0.16 * k
+
+## Gun held up to the sight line. pitch_up > 0 aims higher.
+## Rifle: stock at the shoulder, forearm level, left hand on the barrel. Pistol: arm out, slight elbow bend.
+static func aim(p:Dictionary, pitch_up:float, two_hand:bool) -> void:
+	if two_hand:
+		p.sR = -1.05 - pitch_up
+		p.eR = -0.52
+		p.zR = -0.18
+		p.yR = 0.0
+		p.sL = -1.28 - pitch_up
+		p.eL = -0.62
+		p.zL = -0.72
+		p.ty = -0.32
+	else:
+		p.sR = -PI / 2 - pitch_up
+		p.eR = -0.08
+		p.zR = -0.08
+		p.yR = 0.0
+		p.ty = -0.14
+		p.sL = 0.1
+		p.eL = -0.35
+	p.nx = -pitch_up * 0.7
+	p.ny = 0.0
+	p.tx = 0.06
+
+## Blade swing. k = 0..1 through the swing, side = +1 / -1 alternating, heavy = finisher
+static func swing(p:Dictionary, k:float, side:float, heavy:bool) -> void:
+	var wind = clampf(k / 0.3, 0.0, 1.0)
+	var cut = clampf((k - 0.3) / 0.45, 0.0, 1.0)
+	cut = cut * cut * (3.0 - 2.0 * cut)
+	if heavy:
+		# overhead chop
+		p.sR = lerpf(-2.9 * wind, -0.6, cut)
+		p.eR = lerpf(-0.9 * wind, -0.1, cut)
+		p.zR = 0.0
+		# cocked back over the shoulder, then the wrist snaps through so the beam leads the chop
+		p.wR = lerpf(0.9 * wind, 1.45, cut)
+		p.tx = lerpf(-0.15 * wind, 0.35, cut)
+		p.hR = -0.4
+		p.kR = 0.5
+		p.kL = 0.3
+	else:
+		p.sR = -1.5
+		p.eR = lerpf(-1.4 * wind, -0.15, cut)
+		p.zR = side * lerpf(1.3 * wind, -1.3, cut)
+		p.ty = side * lerpf(0.55 * wind, -0.6, cut)
+		# beam in line with the forearm, trailing on the wind-up and whipping through on the cut
+		p.wR = lerpf(1.0 * wind, 1.3, cut)
+		p.hR = -0.25
+		p.kR = 0.35
+		p.kL = 0.25
+	p.sL = -0.3
+	p.eL = -0.7
+
+static func block(p:Dictionary) -> void:
+	p.sR = -1.25
+	p.eR = -1.15
+	p.zR = -0.55
+	p.ty = -0.2
+	# beam held up across the front of the body
+	p.wR = 0.85
+	p.kR = 0.35
+	p.kL = 0.35
+	p.bob = -0.05
+
+static func parry(p:Dictionary, k:float) -> void:
+	# quick upward flick with a twist of the whole body
+	p.sR = -2.7
+	p.eR = -0.2
+	p.zR = -0.3
+	p.wR = 1.2
+	p.ty = sin(k * PI) * 0.8
+	p.tx = -0.1
+
+static func seated(p:Dictionary) -> void:
+	p.hR = -1.5
+	p.hL = -1.5
+	p.kR = 1.5
+	p.kL = 1.5
+	p.sR = -0.9
+	p.sL = -0.9
+	p.eR = -0.5
+	p.eL = -0.5
+	p.zR = 0.15
+	p.zL = 0.15
+	p.bob = 0.0
+
+## Melee wind-up for brawlers
+static func windup(p:Dictionary) -> void:
+	p.sR = -2.6
+	p.eR = -1.0
+	p.zR = 0.3
+	p.tx = -0.12
+	p.ty = 0.3
+
+## Ease the rig toward pose p. rate ~ 10-20; snap = true sets it instantly.
+static func apply(g:Node3D, p:Dictionary, dt:float, rate:float = 14.0, snap:bool = false) -> void:
+	var parts: Array = g.get_meta("parts")
+	var joints: Array = g.get_meta("joints")
+	var cur: Dictionary = g.get_meta("pose")
+	if cur.is_empty():
+		cur = base()
+		g.set_meta("pose", cur)
+	var a = 1.0 if snap else minf(1.0, dt * rate)
+	for k in KEYS:
+		cur[k] = lerpf(float(cur[k]), float(p.get(k, 0.0)), a)
+	parts[4].rotation.x = cur.hR
+	parts[5].rotation.x = cur.hL
+	parts[4].rotation.z = 0.04
+	parts[5].rotation.z = -0.04
+	joints[2].rotation.x = maxf(0.0, cur.kR)
+	joints[3].rotation.x = maxf(0.0, cur.kL)
+	parts[2].rotation = Vector3(cur.sR, cur.yR, cur.zR)
+	parts[3].rotation = Vector3(cur.sL, 0.0, -cur.zL)
+	joints[0].rotation.x = minf(0.0, cur.eR)
+	joints[1].rotation.x = minf(0.0, cur.eL)
+	var torso: Node3D = parts[1]
+	torso.rotation = Vector3(cur.tx, cur.ty, cur.tz)
+	torso.position.y = Vox.TORSO_Y + cur.bob + cur.lift
+	# keep the hips over the feet when the body dips
+	parts[4].position.y = Vox.HIP_Y + cur.bob * 0.6
+	parts[5].position.y = Vox.HIP_Y + cur.bob * 0.6
+	parts[0].rotation = Vector3(cur.nx, cur.ny, 0.0)
+	# wrist: a held blade pivots about the fist
+	for c in joints[0].get_children():
+		if c.has_meta("rx0"):
+			var r: float = float(c.get_meta("rx0")) + cur.wR
+			c.rotation.x = r
+			c.position = Vox.FIST - Basis(Vector3.RIGHT, r) * Vox.HILT_MID
