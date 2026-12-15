@@ -53,16 +53,27 @@ func room(x0:float, z0:float, w:float, d:float, h:float, gaps:Array, wc:int = WA
 			var step_w := reach / 5
 			Vox.box(acc, Vector3(x - step_w / 2, h - drop, z0 + 0.51), Vector3(step_w, drop, d - 1.02), 0x233046 if i % 2 == 0 else WALL2, true)
 			if i == 2:
-				Vox.box(em, Vector3(x - 0.045, h - drop - 0.045, z0 + 0.54), Vector3(0.09, 0.05, d - 1.08), TRIM, true)
+				Vox.box(acc, Vector3(x - 0.045, h - drop - 0.045, z0 + 0.54), Vector3(0.09, 0.05, d - 1.08), 0x9a6944, true)
 			var bay_z := z0 + 1.3
 			while bay_z < z0 + d - 1:
 				Vox.box(acc, Vector3(x - step_w / 2, h - drop - 0.11, bay_z), Vector3(step_w, 0.12, 0.29), 0x637489, true)
 				bay_z += 3 if h < 4 else 6
-	# ceiling light strips
-	var lz := z0 + 3.0
-	while lz < z0 + d - 2.0:
-		Vox.box(em, Vector3(x0 + w / 2.0 - 1.5, h - 0.08, lz), Vector3(3.0, 0.08, 0.4), 0xe8f4ff)
-		lz += 8.0
+	# Ribbed light housings, brass service lines and inset floor plates.
+	var lz := z0 + 2.0
+	var pitch := 3.5 if h < 5 else 6.0
+	while lz < z0+d-0.9:
+		var cx := x0+w/2.0
+		var half := minf(w*0.18,1.4)
+		Vox.box(acc,Vector3(cx-half-0.11,h-0.19,lz),Vector3(half*2+0.22,0.2,0.77),0x1a2532,true)
+		for i in 5:
+			Vox.box(em,Vector3(cx-half+i*half*0.4,h-0.215,lz+0.11),Vector3(half*0.36,0.04,0.51),0xc1b69b,true)
+		for side in [-1,1]:
+			var x: float = cx + side * minf(w*0.23,2.5)
+			Vox.box(acc,Vector3(x-0.11,h-0.36,lz),Vector3(0.22,0.36,0.72),0x876448,true)
+			if w<12:
+				for slat in 4:
+					Vox.box(acc,Vector3(cx-0.47,0.023,lz+slat*0.13),Vector3(0.94,0.01,0.075),0x121c27)
+		lz += pitch
 	wall_side(x0, z0, w, true, h, gaps_for(gaps, "n"), wc, windows)
 	wall_side(x0, z0 + d - 0.5, w, true, h, gaps_for(gaps, "s"), wc, windows)
 	wall_side(x0, z0, d, false, h, gaps_for(gaps, "w"), wc, windows)
@@ -100,13 +111,13 @@ func wall_side(x0:float, z0:float, L:float, horiz:bool, h:float, gaps:Array, wc:
 			continue
 		if horiz:
 			Vox.box(acc, Vector3(x0 + s0, 0, z0), Vector3(ln, h, 0.5), wc)
-			Vox.box(em, Vector3(x0 + s0, 0.9, z0 - 0.02), Vector3(ln, 0.08, 0.54), TRIM)
+			Vox.box(acc, Vector3(x0 + s0, 0.9, z0 - 0.02), Vector3(ln, 0.08, 0.54), 0x202733)
 			mark(x0 + s0, z0, ln, 0.5, h)
 			if windows and ln > 4.0 and h > 4.5:
 				Vox.box(em, Vector3(x0 + s0 + 1.0, 2.4, z0 - 0.03), Vector3(ln - 2.0, 1.6, 0.56), 0x0a1020)
 		else:
 			Vox.box(acc, Vector3(x0, 0, z0 + s0), Vector3(0.5, h, ln), wc)
-			Vox.box(em, Vector3(x0 - 0.02, 0.9, z0 + s0), Vector3(0.54, 0.08, ln), TRIM)
+			Vox.box(acc, Vector3(x0 - 0.02, 0.9, z0 + s0), Vector3(0.54, 0.08, ln), 0x202733)
 			mark(x0, z0 + s0, 0.5, ln, h)
 			if windows and ln > 4.0 and h > 4.5:
 				Vox.box(em, Vector3(x0 - 0.03, 2.4, z0 + s0 + 1.0), Vector3(0.56, 1.6, ln - 2.0), 0x0a1020)
@@ -132,11 +143,11 @@ func wall_side(x0:float, z0:float, L:float, horiz:bool, h:float, gaps:Array, wc:
 						Vox.box(acc, edge - along * (0.13 + (span if side > 0 else 0.0)) - across * 0.05 + Vector3.UP * (top - (3 - j) * dy), along * (0.26 + span) + across * 0.6 + Vector3.UP * dy, steel, true)
 			Vox.box(acc, edge - along * 0.14 - across * 0.055, along * 0.28 + across * 0.61 + Vector3.UP * top, steel)
 			for i in 3:
-				Vox.box(em, edge - along * 0.048 - across * 0.068 + Vector3.UP * (0.3 + i * 0.31),
+				Vox.box(acc, edge - along * 0.048 - across * 0.068 + Vector3.UP * (0.3 + i * 0.31),
 					along * 0.096 + across * 0.636 + Vector3.UP * 0.19, 0xffb652)
 		Vox.box(acc, center - along * (width / 2 + 0.25) - across * 0.06 + Vector3.UP * top,
 			along * (width + 0.5) + across * 0.62 + Vector3.UP * 0.22, steel, true)
-		Vox.box(em, center - along * (width / 2 - 0.1) + across * 0.08 + Vector3.UP * (top - 0.045),
+		Vox.box(acc, center - along * (width / 2 - 0.1) + across * 0.08 + Vector3.UP * (top - 0.045),
 			along * (width - 0.2) + across * 0.34 + Vector3.UP * 0.05, TRIM, true)
 
 # Pixel displays live in the room mesh. X and Y specify the lower left corner.
@@ -218,6 +229,10 @@ func ceil_rect(x0:float, z0:float, w:float, d:float, h:float) -> void:
 func crate(x:float, z:float, s:float, c:int) -> void:
 	Vox.box(acc, Vector3(x, 0, z), Vector3(s, s, s), c)
 	Vox.box(acc, Vector3(x - 0.05, s * 0.45, z - 0.05), Vector3(s + 0.1, s * 0.1, s + 0.1), D.shade(c, 0.7))
+	for q in [0.09,0.84]:
+		Vox.box(acc,Vector3(x+s*q,0,z-0.025),Vector3(s*0.07,s+0.035,s+0.05),0x26313f)
+		Vox.box(acc,Vector3(x-0.025,0,z+s*q),Vector3(s+0.05,s+0.04,s*0.07),0x303643)
+	Vox.box(acc,Vector3(x+s*0.27,s*0.61,z-0.03),Vector3(s*0.31,s*0.14,0.04),0xddc99b)
 	mark(x, z, s, s, s)
 
 func node_path(pts:Array) -> void:
@@ -292,13 +307,13 @@ func shop_room(kind:String, x0:float, z0:float, w:float, d:float, door_side:Stri
 	lab.font = Game.pixel_font(true)
 	lab.font_size = 96
 	lab.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	lab.pixel_size = minf(0.006, 5.65 / maxf(1, lab.font.get_string_size(lab.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 96).x + 24))
-	lab.outline_size = 12
-	lab.modulate = D.col(c)
+	lab.pixel_size = minf(0.0053, 5.25 / maxf(1, lab.font.get_string_size(lab.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 96).x + 24))
+	lab.outline_size = 0
+	lab.modulate = D.col(0x272733)
 	# corridor side of the doorway: the shop's door wall faces out toward door_side
 	var outn: Vector3 = {"n": Vector3(0, 0, -1), "s": Vector3(0, 0, 1), "e": Vector3(1, 0, 0), "w": Vector3(-1, 0, 0)}[door_side]
 	# the corridor's own wall is 0.5 m thick on the other side of ours
-	lab.position = door_p + outn * 0.755 + Vector3(0, 4.54, 0)
+	lab.position = door_p + outn * 0.756 + Vector3(0, 4.54, 0)
 	lab.rotation.y = atan2(outn.x, outn.z)
 	sf.root.add_child(lab)
 	if kind == "cantina":
@@ -325,12 +340,38 @@ func build_station() -> void:
 	sf.root.add_child(fld)
 	mark(-22, mz - 0.5, 44, 0.5, 40)
 	# The exterior collar stays on the orbital model throughout approach.
-	# the landing pad
+	# Port and starboard gantries clear the approach and pad.
+	for side in [-1,1]:
+		var rim: float = side*29.2
+		Vox.box(acc,Vector3(rim-2.1,6.4,41),Vector3(4.2,0.62,53),0x222c39,true)
+		for rail_y in [7.37,8.13]:
+			Vox.box(acc,Vector3(rim-side*1.87-0.08,rail_y,41),Vector3(0.16,0.16,53),0xc88037)
+		for i in 25:
+			Vox.box(acc,Vector3(rim-side*1.87-0.08,7,41+i*2.18),Vector3(0.16,1.15,0.15),0x92613c)
+		for bay in 6:
+			var z := 42.0 + bay*8.62
+			Vox.box(acc,Vector3(rim-1,0,z),Vector3(2,21.5,1.15),0x263141)
+			mark(rim-1,z,2,1.15,21.5)
+			for j in 5:
+				Vox.box(acc,Vector3(rim-1.13,1.6+j*1.02,z-0.08),Vector3(2.26,0.56,1.31),0xb67734 if j%2 else 0x151f2e)
+				var x: float = rim-side*(2.5+j*1.65)
+				Vox.box(acc,Vector3(x-0.86,12+j*1.32,z),Vector3(1.72,2.4,1.03),0x344558,true)
+			Vox.box(acc,Vector3(rim-0.52,9.3,z+1.4),Vector3(1.04,4.21,6.6),0x172432)
+			for j in 6:
+				Vox.box(em,Vector3(rim-0.57,10.2,z+1.85+j*1.0),Vector3(1.14,1.72,0.69),0x614a32 if bay%2 else 0x263846)
+			Vox.box(acc,Vector3(-20,20.1,z),Vector3(40,1.09,1.05),0x2c3944,true)
+			for j in 4:
+				Vox.box(acc,Vector3(side*(3+j*4.8)-1.53,19.74,z),Vector3(3.06,0.38,1.3),0xa76b30,true)
+				Vox.box(em,Vector3(side*(3+j*4.8)-1.21,19.66,z+0.07),Vector3(2.42,0.1,1.12),0xbba47b,true)
 	var pz := hz + 30.0
 	Vox.box(acc, Vector3(-14, 0, pz - 14), Vector3(28, 0.5, 28), 0x50555e)
 	for kk in 8:
 		var a = kk * TAU / 8.0
-		Vox.box(em, Vector3(cos(a) * 11.5 - 0.4, 0.5, pz + sin(a) * 11.5 - 0.4), Vector3(0.8, 0.25, 0.8), 0xffc23a)
+		Vox.box(acc,Vector3(cos(a)*11.5-0.59,0.5,pz+sin(a)*11.5-0.59),Vector3(1.18,0.11,1.18),0x1e2935)
+		Vox.box(em,Vector3(cos(a)*11.5-0.26,0.61,pz+sin(a)*11.5-0.26),Vector3(0.52,0.09,0.52),0xd89d50)
+	for j in 100:
+		var angle := j*TAU/100
+		Vox.box(acc,Vector3(cos(angle)*12.4-0.34,0.5,pz+sin(angle)*12.4-0.34),Vector3(0.68,0.022,0.68),0xbb8d44 if j%5 else 0x323845)
 	Vox.box(acc, Vector3(12.2, 0.5, pz - 13.2), Vector3(1.4, 1.6, 0.8), 0x2a2f38)
 	Vox.box(em, Vector3(12.3, 1.5, pz - 13.3), Vector3(1.2, 0.5, 0.1), 0x6ff0ff)
 	sf.pads.append({"i": 0, "pos": Vector3(0, 0.5, pz), "occ": false, "node": null, "term": Vector3(12.9, 0.5, pz - 12.0)})
@@ -359,23 +400,29 @@ func build_station() -> void:
 				var at_z: float = z + (i - 4.5) * 0.72
 				Vox.box(acc, Vector3(x - 0.09, 2.84 - ht / 2, at_z), Vector3(0.18, ht, 0.72), 0x172235)
 				Vox.box(em, Vector3(x - 0.11, 3.05 - ht / 2, at_z + 0.04), Vector3(0.22, ht - 0.42, 0.64), 0x123659)
-				Vox.box(em, Vector3(x - 0.12, 2.79 - ht / 2, at_z), Vector3(0.24, 0.08, 0.72), TRIM)
+				Vox.box(acc, Vector3(x - 0.12, 2.79 - ht / 2, at_z), Vector3(0.24, 0.08, 0.72), 0x202733)
 				for j in 3:
 					var y := 2.84 + sin(i * 53.6 + j * 21.8) * ht * 0.29
 					Vox.box(em, Vector3(x - 0.13, y, at_z + j * 0.19 + 0.1), Vector3(0.26, 0.035, 0.035), 0xffeabd)
-	# Recessed shop portals, each with a matching illuminated threshold.
+	# Riveted bulkheads, split shutters and enamel plates on the promenade., each with a matching illuminated threshold.
 	for i in 3:
 		var z := -14.0 + 20 * i
 		for j in 2:
 			var side := -1.0 if j == 0 else 1.0
-			var col: int = sf.shop_col(shops[i * 2 + j])
+			var col: int = [0xaa5435,0x647c71,0x8c4733,0xc18a43,0x397477,0x7c5143][i*2+j]
 			var x := side * 6.4
-			Vox.box(acc, Vector3(x - 0.09, 3.92, z - 3.05), Vector3(0.18, 1.25, 6.1), 0x192437, true)
-			for edge in [-1, 1]:
-				Vox.box(em, Vector3(x - 0.1, 0.1, z + edge * 2.1 - 0.06), Vector3(0.2, 3.7, 0.12), col)
-			Vox.box(em, Vector3(x - 0.1, 0.024, z - 1.78), Vector3(0.21, 0.015, 3.56), col)
-			for k in 4:
-				Vox.box(em, Vector3(side * (2.5 + k) - 0.33, 0.025, z - 0.08), Vector3(0.66, 0.02, 0.16), col)
+			Vox.box(acc,Vector3(x-0.09,3.92,z-3.05),Vector3(0.18,1.25,6.1),0x1c2831,true)
+			Vox.box(acc,Vector3(x-side*0.105-0.028,4.08,z-2.84),Vector3(0.056,0.94,5.68),0xdbc59d,true)
+			for edge in [-1,1]:
+				var zz: float = z+edge*2.23
+				Vox.box(acc,Vector3(x-0.18,0,zz-0.39),Vector3(0.36,4.1,0.78),0x25313b)
+				for j2 in 9:
+					Vox.box(acc,Vector3(x-side*0.16-0.09,0.15+j2*0.41,zz-0.29),Vector3(0.18,0.35,0.58),col if j2 in [1,2,6] else 0x687575)
+				for k in [0.15,3.47]:
+					Vox.box(acc,Vector3(x-0.29,k,zz-0.42),Vector3(0.58,0.26,0.84),0x171f2b)
+				Vox.box(em,Vector3(x-side*0.26-0.04,2.67,zz-0.16),Vector3(0.08,0.16,0.32),0xf1b46d)
+			for k in 9:
+				Vox.box(acc,Vector3(x-0.32,0.026,z-1.72+0.39*k),Vector3(0.64,0.018,0.32),0xcd9049 if k%2==0 else 0x172333)
 		downlight(Vector3(0, 5.4, z), 0xb5daff, 10)
 	for z in [-19, -8, -1, 12, 19, 32, 37]:
 		for side in [-1, 1]:
@@ -383,9 +430,9 @@ func build_station() -> void:
 				var x: float = side * (6.02 - k * 0.8)
 				var base := 3.76 + 4.88 * sqrt(1.0 - pow(1.0 - k / 7.0, 2))
 				Vox.box(acc, Vector3(x - 0.41, base, z), Vector3(0.82, 10 - base, 0.76), 0x1a2436, true)
-				Vox.box(em, Vector3(x - 0.4, base - 0.065, z + 0.18), Vector3(0.8, 0.08, 0.4), TRIM if k > 0 else 0xffb652, true)
+				Vox.box(acc, Vector3(x - 0.4, base - 0.065, z + 0.18), Vector3(0.8, 0.08, 0.4), 0x866246 if k%2==0 else 0x526171, true)
 			Vox.box(acc, Vector3(side * 6.33 - 0.18, 0, z), Vector3(0.36, 4.5, 0.78), 0x20314a)
-			Vox.box(em, Vector3(side * 6.13 - 0.04, 0.34, z + 0.25), Vector3(0.08, 3.39, 0.29), 0xffb652)
+			Vox.box(acc, Vector3(side * 6.13 - 0.04, 0.34, z + 0.25), Vector3(0.08, 3.39, 0.29), 0xffb652)
 	for side in [-1, 1]:
 		for j in 14:
 			Vox.box(acc, Vector3(side * 1.65 - 0.11, 0.023, -18 + j * 4.0), Vector3(0.22, 0.02, 3.68), 0xb7c7da)
@@ -462,26 +509,26 @@ func build_deck() -> void:
 		for j in 4:
 			var half := 0.94 - j * 0.1
 			Vox.box(acc, Vector3(x - half, 0, -19.26 + j * 0.315), Vector3(half * 2, 0.86, 0.315), 0x263143)
-			Vox.box(em, Vector3(x - half, 0.69, -19.25 + j * 0.315), Vector3(half * 2, 0.035, 0.32), trim)
+			Vox.box(acc, Vector3(x - half, 0.69, -19.25 + j * 0.315), Vector3(half * 2, 0.035, 0.32), 0x986947)
 		mark(x - 0.94, -19.26, 1.88, 1.26, 1)
 		screen(x - 0.86, 0.86, -19.17, 1.72, 0.92, trim)
 		for j in 7:
 			Vox.box(em, Vector3(x - 0.8 + j * 0.23, 0.86, -18.52), Vector3(0.16, 0.064, 0.19), 0xff844e if j % 3 == 0 else trim)
 		for j in 3:
 			Vox.box(acc, Vector3(side * 3.88 - 0.1, 0, -19.8 + j * 2), Vector3(0.2, dh, 0.35), 0x233142)
-		Vox.box(em, Vector3(side * 3.7 - 0.05, 3.2, -20), Vector3(0.1, 0.1, 5), trim)
+		Vox.box(acc, Vector3(side * 3.7 - 0.05, 3.2, -20), Vector3(0.1, 0.1, 5), 0x986947)
 	# Inlaid guidance stripes bend around the helm.
 	for side in [-1, 1]:
 		for i in 9:
 			var x: float = side * (1.24 + 0.17 * mini(4, i))
 			Vox.box(acc, Vector3(x - 0.36, 0.025, -18.02 + i * 0.38), Vector3(0.72, 0.022, 0.38), 0x182235)
-			Vox.box(em, Vector3(x - 0.05, 0.05, -17.98 + i * 0.38), Vector3(0.1, 0.012, 0.26), trim if i % 3 else 0xffb652)
+			Vox.box(acc, Vector3(x - 0.05, 0.05, -17.98 + i * 0.38), Vector3(0.1, 0.012, 0.26), 0xc6a169 if i % 3 else 0xffb652)
 	# Pilot chair, headrest, padded armrests and illuminated base.
 	Vox.box(acc, Vector3(-0.3, 0, -18.9), Vector3(0.6, 0.4, 0.6), 0x121b2a)
 	Vox.box(acc, Vector3(-0.54, 0.4, -19.15), Vector3(1.08, 0.2, 1.12), 0x99543e)
 	Vox.box(acc, Vector3(-0.54, 0.6, -18.21), Vector3(1.08, 0.78, 0.22), 0x414b5b)
 	Vox.box(acc, Vector3(-0.32, 1.38, -18.23), Vector3(0.64, 0.23, 0.26), 0xc0764d)
-	Vox.box(em, Vector3(-0.36, 1.09, -17.98), Vector3(0.72, 0.07, 0.04), trim)
+	Vox.box(acc, Vector3(-0.36, 1.09, -17.98), Vector3(0.72, 0.07, 0.04), 0x986947)
 	for x in [-0.69, 0.54]:
 		Vox.box(acc, Vector3(x, 0.42, -18.98), Vector3(0.15, 0.42, 0.94), 0x28354a)
 	mark(-0.65, -19.1, 1.3, 1.05, 1)
@@ -494,10 +541,23 @@ func build_deck() -> void:
 		for i in 12:
 			var z := -13.66 + i * 0.96
 			Vox.box(acc, Vector3(side * 0.91 - 0.13, 0.025, z), Vector3(0.26, 0.02, 0.84), 0x4e6373)
-			Vox.box(em, Vector3(side * 0.91 - 0.05, 0.048, z), Vector3(0.1, 0.01, 0.39), trim if i < 6 else 0xffb957)
+			Vox.box(acc, Vector3(side * 0.91 - 0.05, 0.048, z), Vector3(0.1, 0.01, 0.39), 0x95a0a8 if i < 6 else 0xffb957)
+		# Recessed maintenance cabinets, pipes and pressure gauges.
+		for j in 4:
+			var bay_z: float = [-12.36,-10.91,-6.46,-4.11][j]
+			var x: float = side*1.47
+			Vox.box(acc,Vector3(x-0.087,0.23,bay_z-0.54),Vector3(0.174,2.2,1.08),0x212d3b)
+			for y in [0.39,1.36]:
+				Vox.box(acc,Vector3(x-side*0.084-0.042,y,bay_z-0.467),Vector3(0.084,0.82,0.934),0x856146 if j==1 else 0x596575)
+				for k in 4:
+					Vox.box(acc,Vector3(x-side*0.136-0.018,y+0.11+k*0.089,bay_z-0.33),Vector3(0.036,0.043,0.66),0x131e2b)
+				Vox.box(acc,Vector3(x-side*0.151-0.022,y+0.61,bay_z-0.17),Vector3(0.044,0.075,0.34),0xe0bf87)
+			Vox.box(em,Vector3(x-side*0.15-0.025,1.97,bay_z+0.24),Vector3(0.05,0.08,0.08),0x5fba84)
+		for j in 2:
+			Vox.box(acc,Vector3(side*(1.03+j*0.17)-0.07,2.65,-13.6),Vector3(0.14,0.14,11.2),0xb97545 if j==0 else 0x263346,true)
 		for z in [-12.9, -11.1, -6.8, -4.4, -2.9]:
 			Vox.box(acc, Vector3(side * 1.38 - 0.1, 0, z), Vector3(0.2, 3.4, 0.2), 0x1a2637)
-			Vox.box(em, Vector3(side * 1.27 - 0.025, 1.35, z), Vector3(0.05, 0.78, 0.2), trim)
+			Vox.box(acc, Vector3(side * 1.27 - 0.025, 1.35, z), Vector3(0.05, 0.78, 0.2), 0x986947)
 			Vox.box(acc, Vector3(-1.4, 3.1, z), Vector3(2.8, 0.3, 0.2), 0x253044, true)
 	placard("CREW", Vector3(-1.39, 2.96, -9), 0xffce98, 0.32, PI / 2)
 	placard("GALLEY", Vector3(1.39, 2.96, -9), 0x90ffd0, 0.32, -PI / 2)
@@ -530,13 +590,22 @@ func build_deck() -> void:
 	sf.props_i.append({"pos": Vector3(5.6, 0, -9.5), "id": "caf", "txt": "Brew some caf (free)", "shop": ""})
 	room(-5, -2, 10, 8, 4.6, [["n", 5, 2.6]], WALL2)
 	# Cargo is confined to the marked racks. Keep the centre clear even at capacity.
+	# Sealed loading hatch, winch guides and manifest board.
+	Vox.box(acc,Vector3(-2,0,5.38),Vector3(4,3.68,0.14),0x1e2836)
+	for side in [-1,1]:
+		Vox.box(acc,Vector3(side*0.85-0.8,0,5.30),Vector3(1.6,2.74,0.12),0x566373)
+		for k in 6:
+			Vox.box(acc,Vector3(side*0.85-0.71,0.25+k*0.38,5.22),Vector3(1.42,0.19,0.11),0x39434d)
+		for k in 7:
+			Vox.box(acc,Vector3(side*1.88-0.1,0.12+k*0.39,5.17),Vector3(0.2,0.33,0.25),0xbe8037 if k%2 else 0x152333)
+		Vox.box(acc,Vector3(side*1.1-0.17,3.7,-1.4),Vector3(0.34,0.29,6.61),0x8c5a30,true)
 	var occupied := 0
 	for side in [-1, 1]:
 		var x: float = 3.41 * side
 		mark(x - 0.9, -1.2, 1.8, 6.4, 3.5)
 		for y in [0.0, 1.6, 3.2]:
 			Vox.box(acc, Vector3(x - 0.9, y, -1.2), Vector3(1.8, 0.14, 6.4), 0x1d283b)
-			Vox.box(em, Vector3(x - side * 0.92 - 0.03, y + 0.05, -1.2), Vector3(0.06, 0.06, 6.4), 0xffad49)
+			Vox.box(acc, Vector3(x - side * 0.92 - 0.03, y + 0.05, -1.2), Vector3(0.06, 0.06, 6.4), 0xffad49)
 		for i in 5:
 			Vox.box(acc, Vector3(x - 0.9, 0, -1.2 + i * 1.56), Vector3(1.8, 3.3, 0.1), 0x49576c)
 		for i in 4:
@@ -548,10 +617,12 @@ func build_deck() -> void:
 				break
 			var pos := Vector3((3.41 if n % 2 == 0 else -3.41) - 0.69, 0.14 + (n / 8) * 1.6, -1 + (n / 2 % 4) * 1.56)
 			Vox.box(acc, pos, Vector3(1.38, 1.29, 1.26), good.c)
+			for q in [0.12,1.16]:
+				Vox.box(acc,pos+Vector3(q,0,-0.025),Vector3(0.09,1.33,1.31),0x2b3a49)
 			Vox.box(acc, pos + Vector3(-0.02, 0.49, -0.02), Vector3(1.42, 0.22, 1.3), 0x263248)
 			occupied += 1
 	downlight(Vector3(0, 3.7, 2.5), 0xc3dcff, 8)
-	placard("CARGO   %d / %d" % [Game.cargo_used(), Game.stats().cargo], Vector3(0, 3.14, 5.34), trim, 0.33, PI)
+	placard("CARGO   %d / %d" % [Game.cargo_used(), Game.stats().cargo], Vector3(0, 3.14, 5.31), trim, 0.33, PI)
 	sf.props_i.append({"pos": Vector3(0, 0, 4), "id": "manifest", "txt": "Check cargo manifest", "shop": ""})
 	node_path([Vector2(0, -16), Vector2(0, -8), Vector2(0, 1)])
 	sf.plaza = Vector2(0, -8)

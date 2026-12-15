@@ -317,12 +317,23 @@ func station_model() -> Node3D:
 		Vox.box(acc, Vector3(-16, -9, -10), Vector3(32, 18, 20), 0x8a94a4 if k % 2 == 0 else 0x9aa4b4)
 		em.xf = acc.xf
 		em.use_xf = true
-		Vox.box(em, Vector3(-12, -2, -10.2), Vector3(24, 3, 0.2), 0xffe0a0)
-		Vox.box(em, Vector3(-12, -2, 10.0), Vector3(24, 3, 0.2), 0xffe0a0)
-		Vox.box(em, Vector3(16, 3, -8), Vector3(0.5, 2, 16), 0x6fe9ff)
+		# Alternating armored bays and inset portholes around the habitat ring.
+		for side in [-1,1]:
+			var z: float = side * 10.16
+			Vox.box(acc,Vector3(-15,-3,z-0.22),Vector3(30,5,0.44),0x1d2939)
+			for j in 7:
+				Vox.box(em,Vector3(-13+j*4,-1.75,z-0.26),Vector3(2.16,1.48,0.52),0x8d6a43 if (j+k)%4 else 0x314357)
+			Vox.box(acc,Vector3(-16,side*7.6-0.54,-10.5),Vector3(32,1.08,21),0x495264)
+			for i in 3:
+				var dx: float = (i-1)*9
+				Vox.box(acc,Vector3(dx-3.6,side*9.5-1,-8),Vector3(7.2,2,16),0xbab7ac if i!=1 else 0x8a684b)
 		if k % 6 == 0:
-			Vox.box(acc, Vector3(-4, -20, -7), Vector3(34, 44, 14), 0x55627a, true)
-			Vox.box(em, Vector3(30, -17, -4), Vector3(1, 38, 8), 0xffad52)
+			for i in 5:
+				var rise := 24.0 - 2.0*absf(i-2)
+				Vox.box(acc,Vector3(-5+i*7,-rise,-7),Vector3(7,rise*2,14),0x35465a if i%2 else 0x7e858a,true)
+			for i in 6:
+				Vox.box(acc,Vector3(29,-14+i*5,-5.2),Vector3(2,3.8,10.4),0xb4763c if i%2 else 0x344154)
+			Vox.box(em,Vector3(10,24,-1.2),Vector3(2.4,1.7,2.4),0xe8522a)
 	acc.use_xf = false
 	em.use_xf = false
 	# spokes and hub
@@ -366,7 +377,9 @@ func station_model() -> Node3D:
 		for i in 3:
 			var y: float = side * (10 + i * 4)
 			Vox.box(acc, Vector3(-22, y - 2, 28), Vector3(44, 4, 11 - i * 3), 0x35455f if i != 1 else 0x192738, true)
-			Vox.box(em, Vector3(-21, y - 0.5, 39 - i * 3), Vector3(42, 1, 0.3), 0x6ff0ff if i == 0 else 0x265d7a)
+			for j in 14:
+				var lamp := i == 0 and j%3 == 2
+				Vox.box(em if lamp else acc,Vector3(-21+j*3,y-0.68,39-i*3),Vector3(2.65,1.36,0.4),0x7ebdcc if lamp else (0xca8a44 if j%2 else 0x172538))
 	for i in 4:
 		Vox.box(acc, Vector3(-9 + i * 2, 40 + i * 8, -10 + i * 2), Vector3(18 - i * 4, 8, 20 - i * 4), 0x364560, true)
 		Vox.box(em, Vector3(-8 + i * 2, 44 + i * 8, 10 - i * 2), Vector3(16 - i * 4, 1, 0.4), 0xffc476)

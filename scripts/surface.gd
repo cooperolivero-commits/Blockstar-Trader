@@ -147,6 +147,49 @@ func next_slice() -> void:
 	await get_tree().process_frame
 	slice_start = Time.get_ticks_usec()
 
+# Texture the built environment only. A shared material keeps the city batched.
+var masonry: ShaderMaterial
+func architecture_mesh(batch) -> void:
+	var model := Vox.mi([Vox.to_mesh(batch), null],root)
+	if model.get_child_count() == 0: return
+	if masonry == null:
+		masonry = ShaderMaterial.new()
+		var shader := Shader.new()
+		shader.code = """
+shader_type spatial;
+render_mode cull_disabled;
+varying vec3 local_p;
+varying vec3 local_n;
+uniform bool metal;
+float grain(vec2 p){
+	vec3 s=fract(p.xyx*vec3(0.1031,0.1030,0.0973));
+	s+=dot(s,s.yzx+33.33);
+	return fract((s.x+s.y)*s.z);
+}
+void vertex(){ local_p=VERTEX; local_n=NORMAL; }
+void fragment(){
+	vec3 n=abs(local_n);
+	vec2 p=n.y>0.5 ? local_p.xz : vec2(n.x>n.z ? local_p.z : local_p.x,local_p.y);
+	vec2 grid=p/(metal ? vec2(1.64,1.08) : vec2(1.05,0.51));
+	if(!metal && n.y<0.5){grid.x+=mod(floor(grid.y),2.0)*0.5;}
+	vec2 cell=fract(grid);
+	float seam=min(min(cell.x,cell.y),min(1.0-cell.x,1.0-cell.y));
+	float near_fade=1.0-smoothstep(8.0,45.0,length(VERTEX));
+	float tile=grain(floor(grid));
+	float value=0.93+tile*0.14;
+	value+=near_fade*((grain(floor(p*13.0))-0.5)*0.18 - (1.0-smoothstep(0.0,0.036,seam))*0.28);
+	if(metal && max(min(cell.x,1.0-cell.x),min(cell.y,1.0-cell.y))<0.066){value-=0.22*near_fade;}
+	vec3 base=pow(COLOR.rgb,vec3(2.2))*value;
+	ALBEDO=base;
+	EMISSION=base*(metal ? 0.26 : 0.16);
+	ROUGHNESS=0.84;
+}
+"""
+		masonry.shader = shader
+	var mat: ShaderMaterial = masonry.duplicate()
+	mat.set_shader_parameter("metal",is_interior())
+	model.get_child(0).material_override = mat
+
 func build(s_:Dictionary) -> void:
 	slice_start = Time.get_ticks_usec()
 	clear()
@@ -216,7 +259,7 @@ func build(s_:Dictionary) -> void:
 			sh.position = p.pos + Vox.landing_offset(sh)
 			sh.rotation.y = r.randf() * TAU
 			Vox.park(sh)
-	root.add_child(Vox.mi([Vox.to_mesh(acc), null]))
+	architecture_mesh(acc)
 	var emn = Vox.mi([null, Vox.to_mesh(em)])
 	root.add_child(emn)
 	if slice_due(): await next_slice()
@@ -256,7 +299,7 @@ func build_interior() -> void:
 	inter.clear()
 	dock_mouth = null
 	InteriorGen.new().build(self, acc, em)
-	root.add_child(Vox.mi([Vox.to_mesh(acc), null]))
+	architecture_mesh(acc)
 	root.add_child(Vox.mi([null, Vox.to_mesh(em)]))
 	await spawn_people()
 	await build_map_tex()
