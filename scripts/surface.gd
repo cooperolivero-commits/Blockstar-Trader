@@ -2072,8 +2072,14 @@ func shoot() -> void:
 		for k in int(D.WEAP.scatter.pellets):
 			var sd = (dir + Vector3(randf_range(-0.12, 0.12), randf_range(-0.07, 0.07), randf_range(-0.12, 0.12))).normalized()
 			spawn_bolt(from, sd * 70.0, "p", float(D.WEAP[eq].dmg), 0xffb04a)
+			if Net.active:
+				Net.g_bolt.rpc(str(se.id), from, sd * 70.0, 0xffb04a)
 	else:
-		spawn_bolt(from, dir * (130.0 if eq == "longshot" else 80.0), "p", float(D.WEAP[eq].dmg), 0xc58ae0 if eq == "longshot" else 0x6ff0ff)
+		var bv: Vector3 = dir * (130.0 if eq == "longshot" else 80.0)
+		var bc: int = 0xc58ae0 if eq == "longshot" else 0x6ff0ff
+		spawn_bolt(from, bv, "p", float(D.WEAP[eq].dmg), bc)
+		if Net.active:
+			Net.g_bolt.rpc(str(se.id), from, bv, bc)
 	muzzle_flash(from, dir)
 	Sfx.play("blaster", 0.6)
 
@@ -2965,6 +2971,9 @@ func update_bolts(dt:float) -> void:
 					hit_npc(n, b.dmg, b.vel)
 					hit = true
 					break
+		elif b.owner == "r":
+			# another player's bolt: just for show
+			pass
 		else:
 			if main.mode == "foot" and Vector2(mp.x - b.pos.x, mp.z - b.pos.z).length() < 0.55 and b.pos.y > mp.y and b.pos.y < mp.y + 1.9:
 				if block and Game.s.get("eq", "") == "blade":

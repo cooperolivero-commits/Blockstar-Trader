@@ -119,6 +119,9 @@ func make_stars() -> void:
 
 # ------------------------------------------------------------------ system building
 func build_system(i:int) -> void:
+	if main.mode == "space":
+		handoff()
+	was_auth = true
 	for c in root.get_children():
 		c.queue_free()
 	planets.clear()
@@ -633,14 +636,12 @@ func update(dt:float) -> void:
 	if firing and fire_cd <= 0.0:
 		fire_player(st)
 	update_lock(dt)
-	update_enemies(dt)
+	update_ai(dt)
 	update_shots(dt)
 	update_missiles(dt)
 	update_crates(dt)
 	update_events(dt)
-	check_disengage()
 	update_fx(dt)
-	spawner(dt)
 	update_dust(dt)
 	update_camera(dt, boosting)
 	update_sky()
@@ -830,6 +831,8 @@ func fire_player(st:Dictionary) -> void:
 		if ld.dot(dir) > cos(deg_to_rad(7.0)):
 			dir = ld
 	spawn_shot(o, dir * 1600.0 + fwd() * speed, "p", st.dmg, 0x6ff0ff)
+	if Net.active:
+		Net.p_shot.rpc(sys_i, o, dir * 1600.0 + fwd() * speed)
 	Sfx.play("laser", 0.7)
 
 func spawn_shot(o:Vector3, v:Vector3, owner:String, dmg:float, c:int) -> void:
@@ -886,18 +889,26 @@ func fire_missile() -> void:
 		return
 	Game.s.mis -= 1
 	launch_missile(pos + bas * Vector3(0, -2, 4), bas, target, "p")
+	if Net.active:
+		Net.p_missile.rpc(sys_i, pos + bas * Vector3(0, -2, 4), bas, str(target.eid))
 
-func launch_missile(o:Vector3, b:Basis, tgt, owner:String) -> void:
+## owner: "p" mine, "e" an AI ship's (aimed at pilot tgt_peer; 0 means me), "r" another pilot's (just for show).
+func launch_missile(o:Vector3, b:Basis, tgt, owner:String, tgt_peer:int = 0) -> void:
 	var m := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(1.2, 1.2, 5.0)
 	m.mesh = bm
 	m.material_override = Vox.glow(0xffffff if owner == "p" else 0xff5040, 2.0)
 	root.add_child(m)
-	missiles.append({"node": m, "pos": o, "vel": b.z * (speed + 200.0), "life": 9.0, "owner": owner, "target": tgt, "decoy": null})
-	Sfx.play("missile")
-	if owner == "e":
+	var mine: bool = owner == "e" and (tgt_peer == 0 or tgt_peer == Net.my_id())
+	missiles.append({"node": m, "pos": o, "vel": b.z * (speed + 200.0), "life": 9.0, "owner": owner, "target": tgt, "decoy": null, "at_me": mine, "tp": tgt_peer})
+	if o.distance_to(pos) < 3000.0:
+		Sfx.play("missile")
+	if mine:
 		main.ui.toast("Missile incoming! Pop flares: Q, RB or D-pad down.", "b")
+
+func remote_missile(o:Vector3, b:Basis, eid:String) -> void:
+	launch_missile(o, b, find_enemy(eid), "r")
 
 func pop_flares() -> void:
 	if flare_cd > 0.0:
@@ -922,7 +933,7 @@ func pop_flares() -> void:
 		made.append(f)
 	var n := 0
 	for ms in missiles:
-		if ms.owner == "e" and ms.decoy == null and ms.pos.distance_to(pos) < 3200.0 and randf() < 0.88:
+		if ms.owner == "e" and ms.at_me and ms.decoy == null and ms.pos.distance_to(pos) < 3200.0 and randf() < 0.88:
 			ms.decoy = made[randi() % made.size()]
 			n += 1
 	Sfx.play("flare")
@@ -949,10 +960,13 @@ func update_dead(dt:float) -> void:
 	update_fx(dt)
 
 # ------------------------------------------------------------------ AI ships
-func spawner(dt:float) -> void:
-	spawn_t -= dt
-	var sy: Dictionary = Game.gal[sys_i]
-	# job targets
+# In co-op, one pilot per system runs these ships (Net.space_auth) and the others mirror
+# them from snapshots. Every ship has an id ("eid") so hits and kills can be matched up.
+var eid_n := 0
+var was_auth := true
+
+## Ships that jobs need. Runs for every pilot: the spawn goes to whoever runs this system.
+func quest_spawns() -> void:
 	var q = Game.s.quest
 	if q != null and q.t in ["pirates", "raid"] and q.state == "go" and int(q.tsys) == sys_i and not quest_spawned:
 		quest_spawned = true
@@ -965,7 +979,11 @@ func spawner(dt:float) -> void:
 			spawn_ship("freighter", true, q.target)
 			spawn_ship("police", false)
 			main.ui.toast("The freighter is here, with an escort. Its ship is marked in gold.", "b")
-	if spawn_t > 0.0 or enemies.size() >= 7:
+
+func spawner(dt:float) -> void:
+	spawn_t -= dt
+	var sy: Dictionary = Game.gal[sys_i]
+	if spawn_t > 0.0 or enemies.size() >= 7 + 2 * Net.others_in(sys_i).size():
 		return
 	spawn_t = randf_range(25, 45) - sy.danger * 5
 	var d: int = sy.danger
@@ -975,58 +993,131 @@ func spawner(dt:float) -> void:
 			spawn_ship("police", false)
 		main.ui.toast("Police patrol inbound. They know about your bounty!", "b")
 	elif r < 0.12 + d * 0.22:
-		var n = 1 + randi() % (1 + d)
+		var n = 1 + randi() % (1 + d + Net.others_in(sys_i).size())
 		for i in n:
 			spawn_ship("pirate", false)
 		main.ui.toast("Pirates! %d hostile ship%s inbound." % [n, "s" if n > 1 else ""], "b")
 	else:
 		spawn_ship("trader", false)
 
-func spawn_ship(kind:String, quest:bool, name_s:String = "") -> void:
-	var v: Dictionary
+## The voxel design behind a model key ["pir"|"pol"|"ship", index].
+static func model_v(mk:Array) -> Dictionary:
+	match str(mk[0]):
+		"pir": return D.PIRV[clampi(int(mk[1]), 0, D.PIRV.size() - 1)]
+		"pol": return D.POLV
+	return D.SHIPS[clampi(int(mk[1]), 0, D.SHIPS.size() - 1)].v
+
+## Spawn an AI ship near `near` (default: me). quest ships remember who they belong to (qo).
+func spawn_ship(kind:String, quest:bool, name_s:String = "", near = null, qo:int = -1) -> void:
+	if near == null:
+		near = pos
+	if qo < 0:
+		qo = Net.my_id()
+	if not Net.space_auth(sys_i):
+		Net.req_spawn.rpc_id(Net.space_auth_id(sys_i), sys_i, kind, quest, name_s, near)
+		return
+	var mk: Array
 	var hp := 60.0
 	var nm := ""
 	match kind:
 		"pirate":
-			v = D.PIRV[randi() % D.PIRV.size()]
+			mk = ["pir", randi() % D.PIRV.size()]
 			hp = 50.0 + Game.gal[sys_i].danger * 15.0
 			nm = "Pirate " + D.nm(D.rng(randi()), 2, 2)
 		"police":
-			v = D.POLV
+			mk = ["pol", 0]
 			hp = 90.0
 			nm = "Patrol " + str(randi() % 90 + 10)
 		"freighter":
-			v = D.SHIPS[12].v
+			mk = ["ship", 12]
 			hp = 260.0
 			nm = name_s
 		_:
-			v = D.SHIPS[randi() % D.SHIPS.size()].v
+			mk = ["ship", randi() % D.SHIPS.size()]
 			hp = 70.0
 			nm = "Trader " + D.nm(D.rng(randi()), 2, 2)
 	if quest and name_s != "":
 		nm = name_s
 		hp *= 1.8
-	var node = Vox.ship(v, 1.5)
-	root.add_child(node)
 	var a = randf() * TAU
-	var p = pos + Vector3(cos(a), randf_range(-0.3, 0.3), sin(a)).normalized() * randf_range(3000, 4500)
+	var p: Vector3 = near + Vector3(cos(a), randf_range(-0.3, 0.3), sin(a)).normalized() * randf_range(3000, 4500)
 	var hostile = kind == "pirate" or (kind == "police" and Game.bounty_total() > 0)
-	var e = {"node": node, "pos": p, "vel": Vector3.ZERO, "bas": bfwd(pos - p), "hp": hp, "max": hp, "sh": hp * 0.4, "kind": kind,
-		"hostile": hostile, "name": nm, "cd": randf_range(1.0, 2.5), "spd": 200.0 + randf() * 90.0 if kind != "freighter" else 110.0,
-		"turn": 1.4 if kind != "freighter" else 0.5, "ai_t": 0.0, "evade": Vector3.ZERO, "quest": quest, "mcd": randf_range(12, 20),
-		"goal": randi() % maxi(1, planets.size()), "hit": false}
-	node.position = p
+	eid_n += 1
+	make_enemy({"eid": "%d_%d" % [Net.my_id(), eid_n], "mk": mk, "pos": p, "bas": bfwd(near - p), "hp": hp, "max": hp, "sh": hp * 0.4, "kind": kind,
+		"hostile": hostile, "name": nm, "spd": 200.0 + randf() * 90.0 if kind != "freighter" else 110.0,
+		"turn": 1.4 if kind != "freighter" else 0.5, "quest": quest, "qo": qo})
+
+## Build an AI ship from a description (a fresh spawn, a snapshot entry or a handed-over ship).
+func make_enemy(i:Dictionary) -> Dictionary:
+	var node = Vox.ship(model_v(i.mk), 1.5)
+	root.add_child(node)
+	var e = {"node": node, "eid": str(i.eid), "mk": i.mk, "pos": i.pos, "vel": i.get("vel", Vector3.ZERO), "bas": i.bas, "hp": float(i.hp), "max": float(i.max),
+		"sh": float(i.sh), "kind": str(i.kind), "hostile": bool(i.hostile), "name": str(i.name), "cd": randf_range(1.0, 2.5), "spd": float(i.spd),
+		"turn": float(i.turn), "ai_t": 0.0, "evade": Vector3.ZERO, "quest": bool(i.quest), "qo": int(i.qo), "mcd": randf_range(12, 20),
+		"goal": randi() % maxi(1, planets.size()), "hit": false, "chase": Net.my_id(), "tpos": i.pos}
+	node.position = e.pos
+	Vox.orient(node, e.bas)
 	enemies.append(e)
+	return e
+
+func enemy_info(e:Dictionary) -> Dictionary:
+	return {"eid": e.eid, "mk": e.mk, "pos": e.pos, "vel": e.vel, "bas": e.bas, "hp": e.hp, "max": e.max, "sh": e.sh, "kind": e.kind,
+		"hostile": e.hostile, "name": e.name, "spd": e.spd, "turn": e.turn, "quest": e.quest, "qo": e.qo}
+
+func find_enemy(eid:String):
+	for e in enemies:
+		if e.eid == eid:
+			return e
+	return null
+
+## The pilots an AI ship can chase in this system: [id, position, velocity].
+func pilots() -> Array:
+	var out := []
+	if main.mode == "space":
+		out.append([Net.my_id(), pos, fwd() * speed])
+	for id in Net.others_in(sys_i):
+		out.append([int(id), Net.remote_ship_pos(id), Net.remote_ship_vel(id)])
+	return out
+
+func nearest_pilot(p:Vector3, list:Array) -> Array:
+	var best = null
+	var bd := 1e12
+	for pl in list:
+		var d: float = p.distance_to(pl[1])
+		if d < bd:
+			bd = d
+			best = pl
+	return best if best != null else [Net.my_id(), pos, Vector3.ZERO]
+
+## Run AI (if this system is mine) or follow the snapshots (if someone else runs it).
+func update_ai(dt:float) -> void:
+	var auth := Net.space_auth(sys_i)
+	if was_auth and not auth:
+		# someone with a lower id arrived: give them our ships
+		handoff()
+	was_auth = auth
+	quest_spawns()
+	if auth:
+		update_enemies(dt)
+		check_disengage()
+		spawner(dt)
+	else:
+		update_mirrors(dt)
 
 func update_enemies(dt:float) -> void:
 	var dead := []
+	var plist := pilots()
 	for e in enemies:
-		var to: Vector3 = pos - e.pos
+		var tgt: Array = nearest_pilot(e.pos, plist)
+		var tp: Vector3 = tgt[1]
+		var tv: Vector3 = tgt[2]
+		e.chase = tgt[0]
+		var to: Vector3 = tp - e.pos
 		var dist = to.length()
 		var want_dir: Vector3
 		var spd: float = e.spd
-		if e.hostile and main.mode == "space":
-			var lead: Vector3 = pos + fwd() * speed * (dist / 1500.0)
+		if e.hostile and plist.size() > 0:
+			var lead: Vector3 = tp + tv * (dist / 1500.0)
 			want_dir = (lead - e.pos).normalized()
 			e.ai_t -= dt
 			if dist < 260.0 and e.ai_t <= 0.0:
@@ -1039,13 +1130,20 @@ func update_enemies(dt:float) -> void:
 			var aim: Vector3 = e.bas.z
 			if e.cd <= 0.0 and dist < 1900.0 and aim.dot(to.normalized()) > cos(deg_to_rad(9.0)):
 				e.cd = randf_range(0.5, 1.1)
-				spawn_shot(e.pos + aim * 8.0, aim * 1300.0 + e.vel, "e", 6.0 + Game.gal[sys_i].danger * 1.5, 0xff5040)
-				if dist < 1200.0:
+				var o: Vector3 = e.pos + aim * 8.0
+				var v: Vector3 = aim * 1300.0 + e.vel
+				var dmg: float = 6.0 + Game.gal[sys_i].danger * 1.5
+				spawn_shot(o, v, "e", dmg, 0xff5040)
+				if Net.active:
+					Net.e_shot.rpc(sys_i, o, v, dmg)
+				if pos.distance_to(e.pos) < 1200.0:
 					Sfx.play("elaser", 0.4)
 			e.mcd -= dt
 			if e.kind == "pirate" and e.mcd <= 0.0 and dist < 2600.0 and dist > 500.0:
 				e.mcd = randf_range(12, 20)
-				launch_missile(e.pos, e.bas, null, "e")
+				launch_missile(e.pos, e.bas, null, "e", int(e.chase))
+				if Net.active:
+					Net.e_missile.rpc(sys_i, e.pos, e.bas, int(e.chase))
 		else:
 			var gp: Vector3 = planets[e.goal].pos if planets.size() > 0 else Vector3.ZERO
 			want_dir = (gp - e.pos).normalized()
@@ -1067,50 +1165,149 @@ func update_enemies(dt:float) -> void:
 			e.node.queue_free()
 		enemies.erase(e)
 
+## Mirrored ships glide toward where the system's runner last said they were.
+func update_mirrors(dt:float) -> void:
+	var k := 1.0 - exp(-dt * 8.0)
+	for e in enemies:
+		e.tpos += e.vel * dt
+		e.pos = e.pos.lerp(e.tpos, k) if e.pos.distance_to(e.tpos) < 600.0 else e.tpos
+		e.node.position = e.pos
+		Vox.orient(e.node, e.bas)
+		Vox.set_thrust(e.node, 0.7)
+
+# ---- co-op sync
+func snapshot() -> Array:
+	var out := []
+	for e in enemies:
+		out.append([e.eid, e.mk, e.name, e.kind, e.pos, Quaternion(e.bas), e.vel, e.hp, e.max, e.sh, e.hostile, e.quest, e.qo, e.spd, e.turn])
+	return out
+
+func apply_snapshot(list:Array) -> void:
+	var seen := {}
+	for a in list:
+		var eid := str(a[0])
+		seen[eid] = true
+		var e = find_enemy(eid)
+		if e == null:
+			e = make_enemy({"eid": eid, "mk": a[1], "name": a[2], "kind": a[3], "pos": a[4], "bas": Basis(a[5]), "vel": a[6], "hp": a[7], "max": a[8],
+				"sh": a[9], "hostile": a[10], "quest": a[11], "qo": a[12], "spd": a[13], "turn": a[14]})
+		e.tpos = a[4]
+		e.bas = Basis(a[5])
+		e.vel = a[6]
+		e.hp = float(a[7])
+		e.sh = float(a[9])
+		e.hostile = bool(a[10])
+	for e in enemies.duplicate():
+		if not seen.has(e.eid):
+			if is_instance_valid(e.node):
+				e.node.queue_free()
+			enemies.erase(e)
+			if target == e:
+				target = null
+
+## Give our ships to whoever runs this system next, then forget them.
+func handoff() -> void:
+	if not Net.active or enemies.is_empty():
+		return
+	var to := Net.space_auth_id(sys_i, false)
+	if to >= (1 << 30) or to == Net.my_id():
+		return
+	var list := []
+	for e in enemies:
+		list.append(enemy_info(e))
+	Net.adopt.rpc_id(to, sys_i, list)
+	for e in enemies:
+		if is_instance_valid(e.node):
+			e.node.queue_free()
+	enemies.clear()
+	target = null
+
+func adopt(list:Array) -> void:
+	for i in list:
+		if find_enemy(str(i.eid)) == null:
+			make_enemy(i)
+
+func remote_hit(eid:String, dmg:float, by:int) -> void:
+	if not Net.space_auth(sys_i):
+		return
+	var e = find_enemy(eid)
+	if e != null:
+		apply_damage(e, dmg, by)
+
+func remote_kill(eid:String, by:int, info:Dictionary) -> void:
+	var e = find_enemy(eid)
+	if e != null:
+		if is_instance_valid(e.node):
+			e.node.queue_free()
+		enemies.erase(e)
+		if target == e:
+			target = null
+	boom(info.pos, 30.0)
+	if by == Net.my_id():
+		rewards(info)
+	elif by > 0:
+		main.ui.toast("%s destroyed %s." % [Net.pname(by), str(info.name)], "g")
+	if bool(info.quest) and int(info.qo) == Net.my_id() and Game.s.quest != null:
+		Game.finish_quest(true)
+	Game.changed.emit()
+
+## I hit a ship. The karma and crime consequences are mine; the damage is applied by whoever runs the system.
 func damage_enemy(e:Dictionary, n:float) -> void:
+	if not e.hostile and not e.hit:
+		e.hit = true
+		if e.kind == "trader":
+			Game.karma(-3, "attacked a peaceful ship")
+		elif e.kind == "police":
+			Game.karma(-5, "fired on the police")
+			Game.crime("fired on the police", 1)
+		main.ui.toast("%s is fighting back!" % e.name, "b")
+	if Net.space_auth(sys_i):
+		apply_damage(e, n, Net.my_id())
+	else:
+		e.hostile = true
+		Net.e_hit.rpc_id(Net.space_auth_id(sys_i), sys_i, str(e.eid), n)
+
+func apply_damage(e:Dictionary, n:float, by:int) -> void:
 	if e.sh > 0.0:
 		var a = minf(e.sh, n)
 		e.sh -= a
 		n -= a
 	e.hp -= n
-	if not e.hostile:
-		e.hostile = true
-		if not e.hit:
-			e.hit = true
-			if e.kind == "trader":
-				Game.karma(-3, "attacked a peaceful ship")
-			elif e.kind == "police":
-				Game.karma(-5, "fired on the police")
-				Game.crime("fired on the police", 1)
-			main.ui.toast("%s is fighting back!" % e.name, "b")
+	e.hostile = true
 	if e.hp <= 0.0:
-		kill_enemy(e)
+		kill_enemy(e, by)
 
-func kill_enemy(e:Dictionary) -> void:
-	boom(e.pos, 30.0)
+func kill_enemy(e:Dictionary, by:int = -1) -> void:
+	if by < 0:
+		by = Net.my_id()
 	if is_instance_valid(e.node):
 		e.node.queue_free()
 	enemies.erase(e)
 	if target == e:
 		target = null
+	var info := {"pos": e.pos, "kind": e.kind, "quest": e.quest, "qo": e.qo, "name": e.name}
+	if Net.active:
+		Net.e_kill.rpc(sys_i, str(e.eid), by, info)
+	remote_kill(str(e.eid), by, info)
+
+## Bounty, loot and karma for the pilot who made the kill.
+func rewards(info:Dictionary) -> void:
 	Game.s.kills = int(Game.s.get("kills", 0)) + 1
-	match e.kind:
+	var p: Vector3 = info.pos
+	match str(info.kind):
 		"pirate":
 			var b = randi_range(150, 400)
 			Game.s.credits += b
 			main.ui.toast("Pirate destroyed. Bounty paid: %s" % D.cr(b), "g")
 			if randf() < 0.4:
-				drop_crate(e.pos, D.GOODS[randi() % D.GOODS.size()].id, randi_range(1, 4))
+				drop_crate(p, D.GOODS[randi() % D.GOODS.size()].id, randi_range(1, 4))
 		"trader", "freighter":
-			if not e.quest:
+			if not bool(info.quest):
 				Game.karma(-8, "destroyed a trader")
-			for i in (4 if e.kind == "freighter" else 2):
-				drop_crate(e.pos + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 40.0, D.GOODS[randi() % D.GOODS.size()].id, randi_range(2, 6))
+			for i in (4 if info.kind == "freighter" else 2):
+				drop_crate(p + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 40.0, D.GOODS[randi() % D.GOODS.size()].id, randi_range(2, 6))
 		"police":
 			Game.karma(-10, "destroyed a police ship")
-	if e.quest and Game.s.quest != null:
-		Game.finish_quest(true)
-	Game.changed.emit()
 
 func threat() -> bool:
 	for e in enemies:
@@ -1118,14 +1315,16 @@ func threat() -> bool:
 			return true
 	return false
 
-## Hostiles that fall far behind give up the chase and leave.
+## Hostiles that fall far behind every pilot give up the chase and leave.
 func check_disengage() -> void:
+	var plist := pilots()
 	for e in enemies.duplicate():
-		if e.hostile and not e.get("quest", false) and e.pos.distance_to(pos) > 9000.0:
+		var d: float = e.pos.distance_to(nearest_pilot(e.pos, plist)[1])
+		if e.hostile and not e.get("quest", false) and d > 9000.0:
 			e.hostile = false
 			e.leaving = true
 			main.ui.toast("%s lost track of you." % e.name, "g")
-		if e.get("leaving", false) and e.pos.distance_to(pos) > 16000.0:
+		if e.get("leaving", false) and d > 16000.0:
 			if is_instance_valid(e.node):
 				e.node.queue_free()
 			enemies.erase(e)
@@ -1138,11 +1337,12 @@ func update_shots(dt:float) -> void:
 		s.pos += s.vel * dt
 		s.node.position = s.pos
 		var hit := false
-		if s.owner == "p":
+		if s.owner == "p" or s.owner == "r":
 			for e in enemies:
 				var r: float = e.node.get_meta("len") * 0.55 + 4.0
 				if s.pos.distance_to(e.pos) < r:
-					damage_enemy(e, s.dmg)
+					if s.owner == "p":
+						damage_enemy(e, s.dmg)
 					spark(s.pos)
 					hit = true
 					break
@@ -1163,7 +1363,7 @@ func update_missiles(dt:float) -> void:
 	for m in missiles:
 		m.life -= dt
 		var tp = null
-		if m.owner == "p":
+		if m.owner == "p" or m.owner == "r":
 			if m.target != null and enemies.has(m.target):
 				tp = m.target.pos
 		elif m.decoy != null:
@@ -1171,6 +1371,8 @@ func update_missiles(dt:float) -> void:
 				tp = m.decoy.pos
 			else:
 				m.life = minf(m.life, 1.0)
+		elif not m.at_me:
+			tp = Net.remote_ship_pos(int(m.tp))
 		elif main.mode == "space":
 			tp = pos
 			if mis_warn_t <= 0.0:
@@ -1184,10 +1386,11 @@ func update_missiles(dt:float) -> void:
 		m.pos += v * dt
 		m.node.global_transform = Transform3D(bfwd(v.normalized()), m.pos)
 		var hit := false
-		if m.owner == "p":
+		if m.owner == "p" or m.owner == "r":
 			for e in enemies:
 				if m.pos.distance_to(e.pos) < e.node.get_meta("len") * 0.6 + 8.0:
-					damage_enemy(e, 70.0)
+					if m.owner == "p":
+						damage_enemy(e, 70.0)
 					boom(m.pos, 15.0)
 					hit = true
 					break
@@ -1195,6 +1398,10 @@ func update_missiles(dt:float) -> void:
 			if m.decoy.life > 0.0 and m.pos.distance_to(m.decoy.pos) < 30.0:
 				boom(m.pos, 12.0)
 				Sfx.play("decoy")
+				hit = true
+		elif not m.at_me:
+			if tp != null and m.pos.distance_to(tp) < 20.0:
+				boom(m.pos, 14.0)
 				hit = true
 		elif main.mode == "space" and m.pos.distance_to(pos) < 20.0:
 			hurt(18.0)

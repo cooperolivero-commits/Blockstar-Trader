@@ -12,6 +12,10 @@ under scripts/:
   space.gd    space flight, combat, AI, missiles, flares, random events, landing, jumps
   surface.gd  cities, walking, skimmer, NPCs, guards, jobs in the world, ground combat
   ui.gd       HUD, radar, maps, shops, tailor, help, settings, menus
+  net.gd      online co-op: hosting, joining and network messages (autoload "Net")
+  coop.gd     co-op: shows the other players and sends your position
+
+Co-op: press Co-op on the title screen. See COOP.md for the free Tailscale setup.
 
 Press H (or D-pad up) in game for the controls of whatever you are doing.
 Saves go to %APPDATA%\Godot\app_userdata\Blockstar Trader\save.json
