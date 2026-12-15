@@ -23,13 +23,13 @@ Net="*res://scripts/net.gd"
 
 [debug]
 
-gdscript/warnings/inference_on_variant=0
 gdscript/warnings/unused_variable=0
 gdscript/warnings/unused_local_constant=0
+gdscript/warnings/unused_parameter=0
 gdscript/warnings/shadowed_variable=0
 gdscript/warnings/integer_division=0
 gdscript/warnings/narrowing_conversion=0
-gdscript/warnings/unused_parameter=0
+gdscript/warnings/inference_on_variant=0
 
 [display]
 
@@ -41,10 +41,6 @@ window/stretch/aspect="expand"
 [gui]
 
 common/auto_focus_strategy=1
-
-[input_devices]
-
-joypads/ignore_joypad_on_unfocused_application=false
 
 [physics]
 
