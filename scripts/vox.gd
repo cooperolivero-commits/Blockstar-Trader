@@ -24,6 +24,8 @@ const FD = [Vector3i(1,0,0), Vector3i(-1,0,0), Vector3i(0,1,0), Vector3i(0,-1,0)
 const FSH = [0.86, 0.8, 1.0, 0.62, 0.93, 0.74]
 
 class Acc:
+	var record_solids := false
+	var solids: Array[AABB] = []
 	var v = PackedVector3Array()
 	var n = PackedVector3Array()
 	var c = PackedColorArray()
@@ -97,6 +99,8 @@ static func quad(a:Acc, f:int, o:Vector3, s:Vector3, c:Color) -> void:
 		a.c.append(c)
 
 static func box(a:Acc, o:Vector3, s:Vector3, ci:int, bottom:bool = false) -> void:
+	if a.record_solids and s.x > 0.12 and s.z > 0.12 and o.y + s.y > 0.5:
+		a.solids.append(AABB(o, s))
 	var base = D.col(ci)
 	for f in 6:
 		# the underside is only skipped for boxes resting on the ground; anything raised
@@ -973,6 +977,19 @@ static func ship_mesh(v:Dictionary) -> Dictionary:
 					elif y == 0: c = dark
 					elif y == h and (x + z) % 7 == 0: c = light
 					m[Vector3i(x, y, z)] = c
+	# Flush hull panels, running lights and two-tone dorsal stripes on every hull.
+	for hx in hulls:
+		for z in range(2, int(L * 0.73)):
+			var width: int = mini(Wd, wzA[z])
+			var roof: int = hz[z]
+			for side in [-1, 1]:
+				var x: int = hx + side * width
+				if z % 6 < 4 and roof >= 3:
+					m[Vector3i(x, roof - 1, z)] = (EM | 0x89e4ff) if z % 6 == 1 else 0x28374a
+				if z % 8 < 6:
+					m[Vector3i(x - side, roof, z)] = acc if z % 8 > 1 else dark
+				if z < 5:
+					m[Vector3i(x, 1, z)] = 0x394554
 	# canopy
 	for z in range(maxi(1, L - 14), L - 5):
 		var h2: int = hz[z]
@@ -1080,18 +1097,13 @@ static func ship(v:Dictionary, scale:float = 1.0) -> Node3D:
 		core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		inner.add_child(core)
 		flames.append(core)
-	# landing legs
+	# Leave flight-only ships lightweight. Build struts on first deployment.
+	var clearance := 1.55
+	if v.has("ring"):
+		clearance += (int(v.ring) * 3 - (int(v.H) * 3 + 1) / 2) * VS
+	g.set_meta("clearance", clearance)
+	g.set_meta("gear_spec", v)
 	var legs := []
-	for lp in [Vector3(0, 0, d.len * 0.22), Vector3(d.w * 0.25 + 0.6, 0, -d.len * 0.25), Vector3(-d.w * 0.25 - 0.6, 0, -d.len * 0.25)]:
-		var lg := MeshInstance3D.new()
-		var lm := BoxMesh.new()
-		lm.size = Vector3(0.35, 1.0, 0.35)
-		lg.mesh = lm
-		lg.material_override = tint(0x8a9099)
-		lg.position = lp + Vector3(0, -0.5, 0)
-		lg.visible = false
-		inner.add_child(lg)
-		legs.append(lg)
 	g.scale = Vector3.ONE * scale
 	g.set_meta("sc", scale)
 	g.set_meta("inner", inner)
@@ -1111,7 +1123,7 @@ static func set_thrust(g:Node3D, k:float) -> void:
 	var t = Time.get_ticks_msec() * 0.03
 	var i := 0
 	for f in g.get_meta("flames"):
-		var fl = 0.85 + sin(t + i * 1.7) * 0.15
+		var fl = 0.9 + sin(t + (i / 2) * 1.7) * 0.075 + sin(t * 0.45) * 0.045
 		var is_core: bool = f.has_meta("core")
 		var Lz = (0.3 + k * 9.0) * fl * (0.5 if is_core else 0.6)
 		var wd = (0.45 if is_core else 1.1) * (1.0 + minf(k, 2.0) * 0.12)
@@ -1121,19 +1133,45 @@ static func set_thrust(g:Node3D, k:float) -> void:
 		f.visible = k > 0.01
 		i += 1
 
-static func set_legs(g:Node3D, k:float) -> void:
-	for l in g.get_meta("legs"):
-		l.visible = k > 0.02
-		l.scale.y = maxf(0.01, k)
-	var inner: Node3D = g.get_meta("inner")
-	inner.position.y = 0.0
+static func landing_offset(g:Node3D) -> Vector3:
+	return Vector3.UP * float(g.get_meta("clearance")) * float(g.get_meta("sc"))
 
-## Parked: gear tucked away, hull resting where the feet were.
+static func build_gear(g:Node3D) -> void:
+	var v: Dictionary = g.get_meta("gear_spec")
+	var height: float = g.get_meta("clearance")
+	var key := "strut_" + str(height)
+	if not cache.has(key):
+		var a := Acc.new()
+		# Origin is the upper hinge. The sole touches the pad at full extension.
+		box(a, Vector3(-0.46, -0.42, -0.5), Vector3(0.92, 0.44, 1), 0x414d60, true)
+		box(a, Vector3(-0.30, -height * 0.65, -0.30), Vector3(0.6, height * 0.65, 0.6), 0x8393a5, true)
+		box(a, Vector3(-0.34, -height * 0.65, -0.34), Vector3(0.68, 0.18, 0.68), 0xffad39, true)
+		box(a, Vector3(-0.2, -height + 0.2, -0.2), Vector3(0.4, height * 0.4, 0.4), 0xdde4ef, true)
+		box(a, Vector3(-0.62, -height, -0.87), Vector3(1.24, 0.24, 1.74), 0x293344, true)
+		box(a, Vector3(-0.5, -height + 0.24, -0.6), Vector3(1, 0.12, 1.2), 0x667486, true)
+		cache[key] = [to_mesh(a), null]
+	var legs: Array = g.get_meta("legs")
+	var length := float(g.get_meta("len")) / float(g.get_meta("sc"))
+	for hull in v.get("hulls", [0]):
+		var center := (float(hull) * 3 + 0.5) * VS
+		var spread := (float(v.W) * 3 + 1) * VS * 0.68
+		for x in [0.0, -spread, spread]:
+			var leg := mi(cache[key], g.get_meta("inner"))
+			leg.position = Vector3(center + x, 0, length * (0.24 if x == 0 else -0.26))
+			legs.append(leg)
+
+static func set_legs(g:Node3D, k:float) -> void:
+	var legs: Array = g.get_meta("legs")
+	if k > 0.02 and legs.is_empty():
+		build_gear(g)
+	for leg in legs:
+		leg.visible = k > 0.02
+		leg.scale.y = clampf(k, 0.01, 1.0)
+		leg.rotation.x = (1.0 - clampf(k, 0, 1)) * (0.62 if leg.position.z > 0 else -0.62)
+
 static func park(g:Node3D) -> void:
-	for l in g.get_meta("legs"):
-		l.visible = false
-	var inner: Node3D = g.get_meta("inner")
-	inner.position.y = -0.62
+	set_legs(g, 1.0)
+	set_thrust(g, 0.0)
 
 # ------------------------------------------------------------------ props
 static func prop(kind:String, variant:int = 0) -> Array:

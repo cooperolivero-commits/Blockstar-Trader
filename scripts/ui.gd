@@ -1,6 +1,6 @@
 extends CanvasLayer
 ## Every screen and HUD element. Menus are plain Godot controls, so mouse, keyboard and controller
-## (D-pad / stick + A, B to go back) all work, and the focused button is highlighted in gold.
+## (D-pad / stick + A, B to go back) all work, and the focused button is outlined in cyan.
 
 var main
 var th: Theme
@@ -180,13 +180,14 @@ func _ready() -> void:
 	head.add_child(title_l)
 	tabs_box = HBoxContainer.new()
 	head.add_child(tabs_box)
-	var cl = btn("Close ✕", back)
+	var cl = btn("Close", back)
 	cl.name = "CloseBtn"
 	head.add_child(cl)
 	scroll = ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.follow_focus = true
+	scroll.follow_focus = false
+	get_viewport().gui_focus_changed.connect(_focus_changed)
 	pv.add_child(scroll)
 	# a right gutter so the scroll bar never covers buttons at the end of a row
 	var gutter := MarginContainer.new()
@@ -197,6 +198,9 @@ func _ready() -> void:
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content.add_theme_constant_override("separation", 8)
 	gutter.add_child(content)
+	nav_hint = lbl("", 15, Color(0.53, 0.87, 0.95))
+	nav_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pv.add_child(nav_hint)
 	fade = full_rect(Color(0, 0, 0, 0))
 	make_preview()
 	hud.visible = false
@@ -224,7 +228,7 @@ func draw_deco(c:Control) -> void:
 	c.draw_rect(Rect2(20, 54, w - 40, 1), Color(1.0, 0.76, 0.29, 0.45))
 	c.draw_rect(Rect2(20, 52, 120, 3), Color(1.0, 0.76, 0.29, 0.9))
 	c.draw_rect(Rect2(146, 52, 26, 3), Color(0.43, 0.82, 1.0, 0.9))
-	draw_text(c, Vector2(w - 150, h + 22), "◢ BLOCKSTAR · NET ◣", Color(1.0, 0.76, 0.29, 0.55), 12, false, font_b)
+	draw_text(c, Vector2(w - 150, h + 22), "BLOCKSTAR", Color(1.0, 0.76, 0.29, 0.55), 12, false, font_b)
 
 func full_rect(c:Color) -> ColorRect:
 	var r := ColorRect.new()
@@ -262,7 +266,7 @@ func make_theme() -> void:
 	b.bg_color = Color(0.07, 0.1, 0.16, 0.96)
 	b.border_color = Color(0.3, 0.4, 0.55, 0.9)
 	b.set_border_width_all(1)
-	b.skew = Vector2(0.22, 0)
+	b.skew = Vector2.ZERO
 	b.content_margin_left = 18
 	b.content_margin_right = 18
 	b.content_margin_top = 7
@@ -275,9 +279,10 @@ func make_theme() -> void:
 	bp.border_color = GOLD
 	var bf: StyleBoxFlat = b.duplicate()
 	bf.border_color = GOLD
-	bf.set_border_width_all(1)
-	bf.border_width_bottom = 2
-	bf.bg_color = Color(0.2, 0.15, 0.04, 1)
+	bf.set_border_width_all(3)
+	bf.border_width_left = 8
+	bf.bg_color = Color(0.05, 0.25, 0.34, 1)
+	bf.border_color = Color(0.38, 0.97, 1.0)
 	bf.shadow_color = Color(1.0, 0.75, 0.2, 0.35)
 	bf.shadow_size = 8
 	var bd: StyleBoxFlat = b.duplicate()
@@ -292,7 +297,7 @@ func make_theme() -> void:
 	th.set_color("font_color", "Button", Color(0.88, 0.93, 1.0))
 	th.set_color("font_hover_color", "Button", Color(1, 1, 1))
 	th.set_color("font_pressed_color", "Button", Color(0.05, 0.04, 0.0))
-	th.set_color("font_focus_color", "Button", GOLD)
+	th.set_color("font_focus_color", "Button", Color.WHITE)
 	th.set_color("font_disabled_color", "Button", Color(0.4, 0.43, 0.5))
 	th.set_color("font_color", "Label", Color(0.9, 0.93, 1.0))
 	th.set_color("default_color", "RichTextLabel", Color(0.9, 0.93, 1.0))
@@ -320,14 +325,16 @@ func btn(t:String, cb:Callable, enabled:bool = true, primary:bool = false) -> Bu
 	b.pressed.connect(_cb1)
 	if primary:
 		var s := StyleBoxFlat.new()
-		s.bg_color = Color(0.85, 0.66, 0.12, 1)
+		s.bg_color = Color(0.12, 0.20, 0.28, 1)
+		s.border_color = GOLD
+		s.border_width_left = 3
 		s.set_corner_radius_all(3)
 		s.content_margin_left = 12
 		s.content_margin_right = 12
 		s.content_margin_top = 6
 		s.content_margin_bottom = 6
 		b.add_theme_stylebox_override("normal", s)
-		b.add_theme_color_override("font_color", Color(0.05, 0.04, 0.0))
+		b.add_theme_color_override("font_color", GOLD)
 	return b
 
 func lbl(t:String, sz:int = 18, c:Color = Color(0.92, 0.94, 1.0), wrap:bool = true) -> Label:
@@ -368,7 +375,7 @@ func note(t:String) -> void:
 func card(title:String, right:String, desc:String, buttons:Array, parent:Control = null) -> PanelContainer:
 	var pc := PanelContainer.new()
 	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.045, 0.07, 0.115, 0.96)
+	st.bg_color = Color(0.048, 0.091, 0.142, 0.98)
 	st.border_color = Color(1.0, 0.76, 0.29, 0.75)
 	st.border_width_left = 3
 	st.border_width_bottom = 1
@@ -386,8 +393,8 @@ func card(title:String, right:String, desc:String, buttons:Array, parent:Control
 	if desc != "":
 		v.add_child(rtl("[color=#b8c0cc]%s[/color]" % desc))
 	if buttons.size() > 0:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 6)
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 8)
 		for b in buttons:
 			row.add_child(b)
 		v.add_child(row)
@@ -398,21 +405,26 @@ func card(title:String, right:String, desc:String, buttons:Array, parent:Control
 func open(k:String, title:String, b:Callable, tabs:Array = []) -> void:
 	# menus need a free mouse pointer
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	if not ov.visible:
+	var fresh := not ov.visible or k != kind or k == "maps"
+	if fresh:
 		focus_idx = 0
-	if k != kind:
+		_nav_dir = Vector2.ZERO
+		wait_for_center = main.pad.on and Vector2(main.pad.lx, main.pad.ly).length() > 0.5
 		scroll.scroll_vertical = 0
+		get_viewport().gui_release_focus()
 	kind = k
 	builder = b
 	title_l.text = title.to_upper()
+	title_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	for c in tabs_box.get_children():
+		tabs_box.remove_child(c)
 		c.queue_free()
 	for t in tabs:
 		tabs_box.add_child(t)
 	ov.visible = true
 	# small menus get a compact window, everything else the full one
 	var hw = 300 if k in ["pause", "dead"] else 490
-	var hh = 190 if k in ["pause", "dead"] else 340
+	var hh = 268 if k in ["pause", "dead"] else 340
 	place(panel, Control.PRESET_CENTER, -hw, -hh, hw, hh)
 	place(deco, Control.PRESET_CENTER, -hw, -hh, hw, hh)
 	deco.queue_redraw()
@@ -425,13 +437,29 @@ func open(k:String, title:String, b:Callable, tabs:Array = []) -> void:
 func render() -> void:
 	var f = get_viewport().gui_get_focus_owner()
 	var buttons = all_buttons()
+	# Preserve the row and action even when a trade enables extra buttons.
+	var path: Array = []
 	if f != null and buttons.has(f):
 		focus_idx = buttons.find(f)
+		if content.is_ancestor_of(f):
+			var node: Node = f
+			while node != content:
+				path.push_front(node.get_index())
+				node = node.get_parent()
 	for c in content.get_children():
 		content.remove_child(c)
 		c.queue_free()
 	if builder.is_valid():
 		builder.call()
+	if not path.is_empty():
+		var restored: Node = content
+		for index in path:
+			if index >= restored.get_child_count():
+				break
+			restored = restored.get_child(index)
+		var updated := all_buttons()
+		if updated.has(restored):
+			focus_idx = updated.find(restored)
 	call_deferred("_focus")
 
 func all_buttons() -> Array:
@@ -442,20 +470,47 @@ func all_buttons() -> Array:
 
 func _collect(n:Node, out:Array) -> void:
 	for c in n.get_children():
-		if c is Button and c.visible and not c.disabled:
+		if c is Button and c.is_visible_in_tree() and not c.is_queued_for_deletion() and not c.disabled:
 			out.append(c)
 		_collect(c, out)
 
 func _focus() -> void:
+	if browsing_stars():
+		get_viewport().gui_release_focus()
+		return
 	if not ov.visible:
 		return
 	var b = all_buttons()
 	if b.is_empty():
 		var cb: Button = panel.find_child("CloseBtn", true, false)
-		if cb:
+		if cb and cb.is_visible_in_tree():
 			cb.grab_focus()
 		return
-	b[clampi(focus_idx, 0, b.size() - 1)].grab_focus()
+	focus_idx = clampi(focus_idx, 0, b.size() - 1)
+	b[focus_idx].grab_focus()
+	reveal_focus.call_deferred(b[focus_idx])
+
+func _focus_changed(button:Control) -> void:
+	if ov.visible and button is Button and scroll.is_ancestor_of(button):
+		manual_scroll = false
+		focus_idx = maxi(0, all_buttons().find(button))
+		reveal_focus.call_deferred(button)
+
+func reveal_focus(button) -> void:
+	if not is_instance_valid(button) or not button.has_focus() or not scroll.is_ancestor_of(button):
+		return
+	var item: Control = button
+	var p = button.get_parent()
+	while p != content and p != null:
+		if p is ScrollContainer:
+			p.ensure_control_visible(button)
+			item = p
+		if p is PanelContainer and p.size.y < scroll.size.y - 8:
+			item = p
+		p = p.get_parent()
+	scroll.ensure_control_visible(item)
+	if focus_idx == 0 and item.global_position.y - content.global_position.y < scroll.size.y - item.size.y:
+		scroll.scroll_vertical = 0
 
 func close_all() -> void:
 	# swallow the button that closed the menu so it doesn't also dodge/jump/fire
@@ -473,8 +528,14 @@ func close_all() -> void:
 func back() -> void:
 	if kind == "title" or kind == "dead":
 		return
-	if kind == "settings" and main.mode != "title":
-		open_pause()
+	if kind == "guide":
+		show_title()
+		return
+	if kind == "settings":
+		if main.mode == "title":
+			show_title()
+		else:
+			open_pause()
 		return
 	if ov.visible:
 		close_all()
@@ -488,62 +549,146 @@ func paused() -> bool:
 	return (ov.visible and kind != "") or cs_box.visible
 
 ## Controller menu navigation: D-pad / left stick move between buttons, A presses.
+# Navigate by visual rows in content coordinates. The header never scrolls.
+var star_cursor := false
+
+func browsing_stars() -> bool:
+	return kind == "maps" and map_tab == "galaxy" and star_cursor
+
+func pick_star(id:int) -> void:
+	gal_sel = id
+	star_cursor = true
+	scroll.scroll_vertical = 0
+	get_viewport().gui_release_focus()
+	render()
+
 func pad_nav(dir:Vector2) -> void:
-	var bs = all_buttons()
+	if browsing_stars():
+		var size2 := Vector2(550,460)
+		var at := gal_px(Game.gal[gal_sel], size2)
+		var closest := INF
+		var selected: int = gal_sel
+		for sy in Game.gal:
+			var delta := gal_px(sy, size2) - at
+			var along := delta.dot(dir)
+			if along <= 0.01:
+				continue
+			var cost := delta.length_squared() / along + absf(delta.cross(dir))
+			if cost < closest:
+				closest = cost
+				selected = sy.i
+		if selected != gal_sel:
+			pick_star(selected)
+		return
+	var bs := all_buttons()
 	if bs.is_empty():
+		scroll.scroll_vertical += int(dir.y * 100)
 		return
 	var cur = get_viewport().gui_get_focus_owner()
-	if not (cur is Button) or not bs.has(cur):
-		bs[0].grab_focus()
+	if not bs.has(cur):
+		_focus()
 		return
-	var c0: Vector2 = cur.get_global_rect().get_center()
+	var origin: Vector2 = cur.get_global_rect().get_center()
 	var best = null
-	var best_s := INF
-	for b in bs:
-		if b == cur:
+	var score := INF
+	for button in bs:
+		if button == cur:
 			continue
-		var d: Vector2 = b.get_global_rect().get_center() - c0
-		var along = d.dot(dir)
-		if along <= 4.0:
+		var d: Vector2 = button.get_global_rect().get_center() - origin
+		var header := tabs_box.is_ancestor_of(button)
+		var in_header := tabs_box.is_ancestor_of(cur)
+		if header != in_header:
+			if dir.x != 0 or header != (dir.y < 0):
+				continue
+			d.y = -100000.0 if header else 100000.0 + button.global_position.y - content.global_position.y
+		if dir.x != 0 and absf(d.y) > 12:
 			continue
-		var side = absf(d.dot(Vector2(-dir.y, dir.x)))
-		var sc = along + side * 2.5
-		if sc < best_s:
-			best_s = sc
-			best = b
-	if best == null:
-		# wrap around in lists
-		var i = bs.find(cur)
-		best = bs[(i + (1 if dir.x + dir.y > 0 else -1) + bs.size()) % bs.size()] if absf(dir.y) > 0.5 else null
+		if dir.y != 0 and absf(d.y) <= 12:
+			continue
+		var along := d.dot(dir)
+		if along <= 1:
+			continue
+		var cost := along * 64 + absf(d.dot(dir.orthogonal()))
+		if cost < score:
+			score = cost
+			best = button
 	if best != null:
 		best.grab_focus()
 		focus_idx = bs.find(best)
-		if scroll and scroll.is_ancestor_of(best):
-			scroll.ensure_control_visible(best)
+		reveal_focus(best)
 		Sfx.play("tick", 0.3)
+	elif dir.y != 0:
+		scroll.scroll_vertical += int(dir.y * 110)
 
+var nav_hint: Label
 var _nav_t := 0.0
+var _nav_dir := Vector2.ZERO
+var _scroll_pos := 0.0
+var manual_scroll := false
+var wait_for_center := false
+
 func _process(dt:float) -> void:
 	hyper_box.visible = hyper_k > 0.01
 	if hyper_box.visible:
 		hyper_box.queue_redraw()
+	toasts.visible = not cs_box.visible and wheel_kind==""
 	if cs_box.visible:
 		cs_t += dt
+		if cs_kind=="talk" and cs_port and cs_port.has_meta("npc"):
+			var speaker: Node3D = cs_port.get_meta("npc")
+			var pose := Anim.base()
+			var t := Time.get_ticks_msec()*0.001
+			Anim.locomotion(pose,0,0,0,t)
+			var gesture := smoothstep(0.1,0.6,cs_t)*(1.0-smoothstep(1.1,2.0,cs_t))
+			pose.nx = sin(cs_t*5.4)*0.07+0.09*gesture
+			pose.ny = -0.17+sin(t*1.7)*0.08
+			pose.ty = -0.12*gesture
+			pose.sR -= 0.62*gesture
+			pose.eR -= 0.93*gesture
+			pose.zR += 0.27*gesture
+			Anim.apply(speaker,pose,dt,12.0)
 		if crawl_t >= 0.0:
 			crawl_t += dt
 			if crawl_t > 46.0:
 				cs_next()
 		cs_box.queue_redraw()
-	if not ov.visible or not main.pad.on:
+	if not ov.visible:
 		return
+	nav_hint.visible = main.use_pad
+	if main.use_pad:
+		var ps := pad_style() == "ps"
+		var action := "Cross  Select" if ps else "A  Select"
+		if kind not in ["title", "dead"]:
+			action += "   Circle  Back" if ps else "   B  Back"
+		var pages := "L1/R1" if ps else "LB/RB"
+		nav_hint.text = "D-pad  Move   " + action
+		if kind == "maps":
+			nav_hint.text += "   " + pages + "  Maps"
+		elif scroll.get_v_scroll_bar().max_value > scroll.size.y + 1:
+			nav_hint.text += "   RS  Scroll   " + pages + "  Page"
+	if not main.pad.on:
+		return
+	if absf(main.pad.ry) > 0.22:
+		manual_scroll = true
+		_scroll_pos += main.pad.ry * dt * 760
+		var active_scroll = scroll
+		if kind == "maps" and map_tab in ["city","galaxy"]:
+			var inner = content.find_children("*","ScrollContainer",true,false)
+			if not inner.is_empty(): active_scroll = inner[0]
+		active_scroll.scroll_vertical += int(_scroll_pos)
+		_scroll_pos -= int(_scroll_pos)
 	_nav_t -= dt
 	var v := Vector2(main.pad.lx, main.pad.ly)
-	if v.length() < 0.55:
-		_nav_t = 0.0
+	if wait_for_center:
+		wait_for_center = v.length() > 0.38
 		return
-	if _nav_t <= 0.0:
-		_nav_t = 0.22
-		pad_nav(Vector2(signf(v.x), 0) if absf(v.x) > absf(v.y) else Vector2(0, signf(v.y)))
+	var dir := Vector2.ZERO
+	if v.length() > (0.38 if _nav_dir != Vector2.ZERO else 0.58):
+		dir = Vector2(signf(v.x), 0) if absf(v.x) > absf(v.y) else Vector2(0, signf(v.y))
+	if dir != Vector2.ZERO and (dir != _nav_dir or _nav_t <= 0.0):
+		_nav_t = 0.34 if dir != _nav_dir else 0.115
+		pad_nav(dir)
+	_nav_dir = dir
 
 func _input(e:InputEvent) -> void:
 	if cs_box.visible:
@@ -555,16 +700,38 @@ func _input(e:InputEvent) -> void:
 		return
 	if not ov.visible:
 		return
+	if e is InputEventMouseButton and e.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		manual_scroll = true
+	if e is InputEventJoypadMotion or e is InputEventJoypadButton:
+		# Consume built-in GUI actions so one stick movement cannot move focus twice.
+		get_viewport().set_input_as_handled()
+		if e is InputEventJoypadButton or absf(e.axis_value) > 0.4:
+			main.use_pad = true
 	if e is InputEventJoypadButton and e.pressed:
 		var dirs = {JOY_BUTTON_DPAD_UP: Vector2.UP, JOY_BUTTON_DPAD_DOWN: Vector2.DOWN, JOY_BUTTON_DPAD_LEFT: Vector2.LEFT, JOY_BUTTON_DPAD_RIGHT: Vector2.RIGHT}
 		if dirs.has(e.button_index):
 			pad_nav(dirs[e.button_index])
 			get_viewport().set_input_as_handled()
 			return
+		if e.button_index == JOY_BUTTON_B and kind == "maps" and map_tab == "galaxy" and not star_cursor:
+			pick_star(gal_sel)
+			return
 		if e.button_index == JOY_BUTTON_A:
+			if browsing_stars():
+				for action_btn in all_buttons():
+					if content.is_ancestor_of(action_btn):
+						star_cursor = false
+						action_btn.grab_focus()
+						return
+				toast("Current system" if gal_sel == int(Game.s.sys) else "No available jump. Check fuel and range.", "w")
+				return
 			var fo = get_viewport().gui_get_focus_owner()
-			if fo is Button and fo.visible and not fo.disabled:
-				fo.pressed.emit()
+			if fo is Button and fo.is_visible_in_tree() and panel.is_ancestor_of(fo) and not fo.disabled:
+				if manual_scroll and scroll.is_ancestor_of(fo) and not scroll.get_global_rect().has_point(fo.get_global_rect().get_center()):
+					manual_scroll = false
+					reveal_focus(fo)
+				else:
+					fo.pressed.emit()
 			else:
 				_focus()
 			get_viewport().set_input_as_handled()
@@ -577,13 +744,25 @@ func _input(e:InputEvent) -> void:
 			var i = order.find(map_tab)
 			open_maps(order[(i + (1 if e.button_index == JOY_BUTTON_RIGHT_SHOULDER else -1) + order.size()) % order.size()])
 			get_viewport().set_input_as_handled()
+		elif e.button_index in [JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+			var step := -1 if e.button_index == JOY_BUTTON_LEFT_SHOULDER else 1
+			scroll.scroll_vertical += int(step * scroll.size.y * 0.84)
+			var bs := all_buttons()
+			if step < 0:
+				bs.reverse()
+			for button in bs:
+				if scroll.is_ancestor_of(button) and scroll.get_global_rect().has_point(button.get_global_rect().get_center()):
+					button.grab_focus()
+					focus_idx = all_buttons().find(button)
+					break
 	if e is InputEventJoypadMotion and kind == "maps" and map_tab == "galaxy":
-		if (e.axis == JOY_AXIS_TRIGGER_LEFT or e.axis == JOY_AXIS_TRIGGER_RIGHT) and e.axis_value > 0.6 and not _trig_held:
-			_trig_held = true
-			cycle_gal(1 if e.axis == JOY_AXIS_TRIGGER_RIGHT else -1)
-		elif (e.axis == JOY_AXIS_TRIGGER_LEFT or e.axis == JOY_AXIS_TRIGGER_RIGHT) and e.axis_value < 0.3:
-			_trig_held = false
-var _trig_held := false
+		if e.axis in [JOY_AXIS_TRIGGER_LEFT,JOY_AXIS_TRIGGER_RIGHT]:
+			if e.axis_value > 0.6 and not trigger_latch.get(e.axis,false):
+				trigger_latch[e.axis] = true
+				cycle_gal(1 if e.axis == JOY_AXIS_TRIGGER_RIGHT else -1)
+			elif e.axis_value < 0.3:
+				trigger_latch[e.axis] = false
+var trigger_latch := {}
 
 # ------------------------------------------------------------------ HUD
 func on_mode(m:String) -> void:
@@ -618,7 +797,7 @@ func tick(dt:float) -> void:
 	if preview_hero and preview_vp and ov.visible and kind == "tailor":
 		preview_hero.rotation.y += dt * 0.8
 		var ip = Anim.base()
-		Anim.locomotion(ip, 0.0, 0.0, 0.0, main.game_t)
+		Anim.locomotion(ip, 0.0, 0.0, 0.0, Time.get_ticks_msec() * 0.001)
 		Anim.apply(preview_hero, ip, dt, 8.0)
 
 func update_stat() -> void:
@@ -649,6 +828,10 @@ func draw_stat(c:Control) -> void:
 	c.draw_rect(Rect2(94, 0, 18, 3), CYAN)
 	var y := 30.0
 	draw_text(c, Vector2(14, y), D.cr(s.credits), AMBER, 24, false, font_b)
+	var status: String = {"pad":"LANDED","foot":"ON FOOT","car":"SKIMMER","space":"SPACE","land":"APPROACH","lift":"LIFTOFF","surf":"FLIGHT"}.get(m,"")
+	if status != "" and font_b.get_string_size(D.cr(s.credits), HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x < w - 164:
+		c.draw_rect(Rect2(w - 137, 11, 111, 23), Color(0.05, 0.19, 0.24))
+		draw_text(c, Vector2(w - 81, 28), status, CYAN, 12, true, font_b)
 	var where_s: String = (main.cur_st.name if main.cur_st != null else Game.gal[int(s.sys)].name + " system").to_upper()
 	# its own line under the credits, shortened with "…" if it would run past the frame
 	var maxw: float = w - 52.0
@@ -783,6 +966,9 @@ func prompt(t:String, small:bool = false) -> void:
 
 func toast(t:String, k:String = "n") -> void:
 	t = ctl(t)
+	for message in toasts.get_children():
+		if message.get_child(0).text == t:
+			return
 	var p := PanelContainer.new()
 	var st := StyleBoxFlat.new()
 	st.bg_color = Color(0.02, 0.035, 0.065, 0.9)
@@ -800,10 +986,12 @@ func toast(t:String, k:String = "n") -> void:
 	l.custom_minimum_size = Vector2(620, 0)
 	p.add_child(l)
 	toasts.add_child(p)
-	while toasts.get_child_count() > 5:
+	while toasts.get_child_count() > 3:
 		toasts.get_child(0).queue_free()
 		toasts.remove_child(toasts.get_child(0))
-	var tw = create_tween()
+	p.modulate.a = 0
+	var tw = p.create_tween()
+	tw.tween_property(p, "modulate:a", 1.0, 0.12)
 	tw.tween_interval(4.2)
 	tw.tween_property(p, "modulate:a", 0.0, 0.6)
 	tw.tween_callback(p.queue_free)
@@ -822,6 +1010,8 @@ func shake(t:float) -> void:
 
 # ------------------------------------------------------------------ on-screen markers
 func draw_marks(c:Control) -> void:
+	if main.mode == "space" and main.space.warp_t > 0:
+		return
 	var m: String = main.mode
 	var cam: Camera3D = main.cam
 	var vs = c.size
@@ -832,8 +1022,21 @@ func draw_marks(c:Control) -> void:
 		for k in spc.planets.size():
 			var p: Dictionary = spc.planets[k]
 			var d: float = spc.pos.distance_to(p.pos) - p.R
-			if cam.is_position_behind(p.pos):
+			if cam.is_position_behind(p.pos) and d >= p.R * 2.6:
 				continue
+			if p.d.st.size() > 0 and d < p.R * 2.6:
+				var aim: String = spc.approach_city(p)
+				for id in p.d.st:
+					var beacon: Vector3 = spc.beacon_pos(p,id)
+					var far_side: bool = (spc.pos-p.pos).dot(spc.city_axis(id)) < p.R*0.96
+					var tint := GOLD if aim == id else Color("8cefff")
+					var label: String = Game.st[id].name
+					if far_side and id != aim:
+						label += " · far side"
+						tint = DIM
+					edge_or_mark(c,beacon,tint,("▼ " if id == aim else "◇ ")+label+" · "+D.fd(spc.pos.distance_to(beacon)*4))
+				continue
+			if cam.is_position_behind(p.pos): continue
 			var sp2 = cam.unproject_position(p.pos)
 			var col = GOLD if k == spc.nav else Color(0.6, 0.8, 1.0)
 			var sub: String = "%d settlement%s" % [p.d.st.size(), "" if p.d.st.size() == 1 else "s"] if p.d.st.size() > 0 else D.PT[p.d.type].n
@@ -841,6 +1044,9 @@ func draw_marks(c:Control) -> void:
 			draw_text(c, sp2 + Vector2(0, 6), sub, DIM, 13, true)
 		if spc.station != null and not cam.is_position_behind(spc.station.pos):
 			var ss = cam.unproject_position(spc.station.pos)
+			if spc.pos.distance_to(spc.station.pos)<1400:
+				edge_or_mark(c,spc.station.pos+Vector3(0,0,115),CYAN,"BAY 01")
+				ss.y -= 62
 			var scol = GOLD if spc.nav == -2 else Color(0.45, 0.95, 1.0)
 			draw_text(c, ss + Vector2(0, -12), "%s · %s" % [spc.station.se.name, D.fd(spc.pos.distance_to(spc.station.pos) * 4.0)], scol, 15, true)
 			draw_text(c, ss + Vector2(0, 6), "space station", DIM, 13, true)
@@ -896,9 +1102,20 @@ func draw_marks(c:Control) -> void:
 			draw_text(c, Vector2(ctr.x, vs.y * 0.28), ctl("⚠ MISSILE LOCK · POP FLARES (Q / RB)"), BAD, 22, true)
 	elif m in ["foot", "car", "surf"]:
 		var sf = main.surf
+		if m == "surf" and sf.sp.y > 230:
+			var target_city := Vector3(0,30,sf.half)
+			edge_or_mark(c,target_city,GOLD,sf.se.name+" · "+D.fd(sf.sp.distance_to(target_city)))
 		var wp = sf.quest_waypoint()
 		if wp != null:
 			edge_or_mark(c, wp.p + Vector3(0, 2, 0), GOLD, "◆ %s · %s" % [wp.t, D.fd(sf.me_pos().distance_to(wp.p))])
+		if wp == null and sf.waypoint == null and m in ["foot","car"] and sf.se.kind=="capital" and sf.se.hub in D.FAC:
+			for door in sf.doors:
+				if door.kind!="hub": continue
+				var dst: float = sf.me_pos().distance_to(door.front)
+				if dst > 32 and sf.me_pos().z>door.front.z:
+					edge_or_mark(c,door.front+Vector3.UP*9,D.col(D.FAC[sf.se.hub].col),door.name+" · "+D.fd(dst))
+				elif sf.me_pos().distance_to(door.pos)>5 and sf.me_pos().z<=door.front.z:
+					edge_or_mark(c,door.pos+Vector3.UP*2.7,GOLD,"Altar")
 		if sf.waypoint != null:
 			edge_or_mark(c, sf.waypoint + Vector3(0, 2, 0), Color(1, 1, 1), "◇ Marker · " + D.fd(sf.me_pos().distance_to(sf.waypoint)))
 		if m == "foot":
@@ -1051,6 +1268,9 @@ func draw_radar(c:Control) -> void:
 			rmark(c, C, R, prj2.call(sf.sp.x, sf.sp.z), Color(1, 0.76, 0.23), 6, "d", true)
 		if sf.waypoint != null:
 			rmark(c, C, R, prj2.call(sf.waypoint.x, sf.waypoint.z), Color(1, 1, 1), 6, "d", true)
+		if m == "surf" and sf.sp.y > 230:
+			var target_city := Vector3(0,30,sf.half)
+			edge_or_mark(c,target_city,GOLD,sf.se.name+" · "+D.fd(sf.sp.distance_to(target_city)))
 		var wp = sf.quest_waypoint()
 		if wp != null:
 			rmark(c, C, R, prj2.call(wp.p.x, wp.p.z), GOLD, 7, "d", true)
@@ -1093,12 +1313,35 @@ func go_to(o:Dictionary) -> void:
 	toast("%s is on %s. Take off to reach it." % [se2.name, Game.planet_of(se2).name], "w")
 
 # ------------------------------------------------------------------ title / death / pause / settings / help
+func title_banner(c:Control) -> void:
+	var w := int(c.size.x)
+	c.draw_rect(Rect2(0, 0, w, 126), Color("0b1b30"))
+	for i in 62:
+		var x := (i * 337 + 11) % maxi(1, w)
+		var y := (i * 157 + i * i) % 113
+		c.draw_rect(Rect2(x, y, 2 + i % 3, 2 + i % 3), Color("7996b5"))
+	# Pixel sunset over a stepped silhouette.
+	for row in 19:
+		var half_width := floori(sqrt(100 - (row - 9) * (row - 9))) * 6
+		c.draw_rect(Rect2(w - 141 - half_width, row * 6 + 5, half_width * 2, 5), GOLD.lerp(Color("f0655c"), row / 18.0))
+	for i in 24:
+		var h := 10 + (i * 17 + i * i) % 52
+		c.draw_rect(Rect2(w - 288 + i * 12, 126 - h, 12, h), Color("11162b"))
+		for j in range(8, h - 3, 9):
+			c.draw_rect(Rect2(w - 285 + i * 12, 126 - j, 4, 3), Color("3b8fbb"))
+	c.draw_rect(Rect2(0, 123, w, 3), CYAN)
+	c.draw_string(font_b, Vector2(22, 82), "BLOCKSTAR TRADER", HORIZONTAL_ALIGNMENT_LEFT, -1, 48, GOLD)
+
 func show_title() -> void:
 	var b = func():
-		content.add_child(lbl("BLOCKSTAR TRADER", 48, GOLD, false))
-		content.add_child(lbl("Trade, fight, do good (or very bad) deeds across a voxel galaxy.", 18, DIM))
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
+		var banner := DrawBox.new()
+		banner.custom_minimum_size = Vector2(0, 126)
+		banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		banner.fn = title_banner
+		content.add_child(banner)
+		content.add_child(lbl("Pick up a contract. Cross the stars. Make a name for yourself.", 18, CYAN))
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 10)
 		if Game.has_save():
 			var _ln3 = func(): main.start_game(true)
 			row.add_child(btn("Continue", _ln3, true, true))
@@ -1108,18 +1351,21 @@ func show_title() -> void:
 			intro_crawl(go)
 		row.add_child(btn("New game", _ln4, true, not Game.has_save()))
 		row.add_child(btn("Settings", open_settings))
-		var _ln5 = func(): get_tree().quit()
+		var _ln5 = func(): Sfx.quit_game()
 		row.add_child(btn("Quit", _ln5))
 		content.add_child(row)
-		sec("How to play")
-		content.add_child(rtl("""[color=#d0d4dc]• Press [b]H[/b] (or [b]D-pad up[/b]) any time to see every control for what you're doing.
-• Fly between planets, land in cities and explore on foot or in your hover skimmer.
-• Buy low, sell high at markets. Ice worlds want food; deserts want water.
-• Job givers wear a gold [b]GOOD DEED[/b] or red [b]BAD DEED[/b] sign. Bad deeds pay more, but people (and guards) turn on you.
-• Your jobs appear under your status: click one (or select it) to plot a route there.
-• Join the Order of the Lumen (good karma) or the Umbral Covenant (bad karma) for a beam-blade power.
-• Pirates fire missiles: pop flares with Q / RB. Gold diamonds in space are random events.
-• Tailors sell outfits and helmets. Settings has difficulty, volume and look sensitivity.[/color]"""))
+		sec("Getting started")
+		note("Walk to the market for cargo, or use the pad terminal to refuel and upgrade your ship.")
+		note("Trade between worlds. Ice settlements need food and desert towns pay well for water.")
+		note("Open the map to plot a route. Press H or D-pad up for controls wherever you are.")
+		var guide = func():
+			open("guide", "Pilot guide", func():
+				note("Approach a glowing landing pad and follow the boarding prompt. Your skimmer parks beside the ship.")
+				note("Look for job givers with signs. Your choices change your karma and which factions will welcome you.")
+				note("Select a job below your status to plot a route. A gold diamond in space marks a random encounter.")
+				note("Check a shop display to compare prices or preview outfits. Settings includes difficulty, sensitivity, sound and retro filters.")
+				content.add_child(btn("Back", show_title)))
+		content.add_child(btn("Pilot guide", guide))
 	open("title", "", b)
 	ov.get_child(0).color = Color(0, 0.01, 0.03, 0.35)
 
@@ -1162,12 +1408,13 @@ func open_pause() -> void:
 		elif Game.s.quest != null:
 			var _cb5 = func():
 				Game.s.quest = null
+				Game.save()
 				toast("Job dropped.", "w")
 				close_all()
 			v.add_child(btn("Drop current job", _cb5))
 		var _cb6 = func():
 			Game.save()
-			get_tree().quit()
+			Sfx.quit_game()
 		v.add_child(btn("Save and quit to desktop", _cb6))
 		v.add_child(btn("Cheats (playtest)", open_cheats))
 		v.add_child(btn("Restart game...", confirm_restart))
@@ -1227,7 +1474,7 @@ func wheel_update(mouse_d:Vector2) -> void:
 func draw_wheel(c:Control) -> void:
 	var C = c.size / 2.0
 	var n = wheel_items.size()
-	var R := 190.0
+	var R := 248.0 if n>=7 else 215.0
 	c.draw_circle(C, R + 30, Color(0.02, 0.03, 0.06, 0.75))
 	c.draw_arc(C, R + 30, 0, TAU, 48, Color(1, 0.76, 0.29, 0.8), 2.0)
 	for i in n:
@@ -1235,7 +1482,7 @@ func draw_wheel(c:Control) -> void:
 		var a = -PI / 2 + i * TAU / n
 		var p = C + Vector2.from_angle(a) * R * 0.72
 		var sel = i == wheel_sel
-		var col: Color = D.col(it.col)
+		var col: Color = D.col(it.col).lightened(0.16)
 		if not it.ok:
 			col = col.darkened(0.6)
 		var box := Rect2(p - Vector2(64, 30), Vector2(128, 60))
@@ -1259,7 +1506,14 @@ func draw_hyper(c:Control) -> void:
 	var sz = c.size
 	var C = sz / 2.0
 	var k = hyper_k
-	c.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.01, 0.02, 0.06, k * 0.92))
+	# Leave a clear aperture for the live 3D ship and its engines.
+	var aperture: float = sz.y * 0.235
+	if main.mode == "space":
+		C = main.cam.unproject_position(main.space.ship.global_position)
+	for sector in 48:
+		var a0 := Vector2.from_angle(TAU*sector/48.0)
+		var a1 := Vector2.from_angle(TAU*(sector+1)/48.0)
+		c.draw_colored_polygon(PackedVector2Array([C+a0*aperture,C+a1*aperture,C+a1*sz.length()*2,C+a0*sz.length()*2]),Color(0.02,0.04,0.12,k*0.72))
 	var t = main.game_t
 	var rr := RandomNumberGenerator.new()
 	rr.seed = 9
@@ -1267,14 +1521,21 @@ func draw_hyper(c:Control) -> void:
 		var a = rr.randf() * TAU
 		var spd = rr.randf_range(0.5, 1.6)
 		var ph = fposmod(rr.randf() + t * spd * 0.9, 1.0)
-		var r0 = pow(ph, 2.2) * sz.length() * 0.6
+		var r0 = aperture + pow(ph, 2.2) * sz.length() * 0.6
 		var r1 = r0 + 30.0 + ph * 260.0 * k
 		var d = Vector2.from_angle(a + sin(t * 0.7) * 0.05)
 		var col = Color(0.55, 0.85, 1.0, k * ph) if i % 5 else Color(1.0, 1.0, 1.0, k * ph)
 		c.draw_line(C + d * r0, C + d * r1, col, 2.0 + ph * 3.0)
+	for i in 9:
+		var phase := fposmod(i / 9.0 + t * 0.48, 1.0)
+		var radius: float = aperture + phase * phase * sz.length() * 0.55
+		var rot: float = t * 0.32 + phase * 0.46
+		for j in 6:
+			var start := rot + j * TAU / 6.0
+			c.draw_arc(C, radius, start, start + 0.83, 4, Color(0.31, 0.74, 1, k * sin(phase * PI) * 0.48), 1.4 + phase * 3.0)
 	# the tunnel throat
 	for i in 6:
-		var rad = 30.0 + i * 26.0 + sin(t * 4.0 + i) * 6.0
+		var rad = aperture + i * 26.0 + sin(t * 4.0 + i) * 6.0
 		c.draw_arc(C, rad, 0, TAU, 24, Color(0.5, 0.8, 1.0, k * (0.5 - i * 0.07)), 3.0)
 
 ## Story crawl at the start of a new game. Any key skips.
@@ -1387,7 +1648,24 @@ func cutscene(lines:Array, fac:String, done:Callable = Callable()) -> void:
 	var npc_n = Vox.npc(sp, sp.col[1], D.FAC[fac].robe if fac != "" else 0x8a6a4a, 0x2b2f3a, fac != "")
 	npc_n.rotation.y = 0.25
 	cs_port.add_child(npc_n)
+	hud.hide()
 	cs_port.set_meta("npc", npc_n)
+	if fac != "":
+		var tint: int = D.FAC[fac].col
+		for side in [-1,1]:
+			for i in 4:
+				var block := MeshInstance3D.new()
+				var shard := BoxMesh.new()
+				shard.size = Vector3(0.08,1.9-i*0.32,0.12)
+				block.mesh = shard
+				block.material_override = Vox.glow(tint,1.0)
+				block.position = Vector3(side*(0.55+i*0.15),1.15,-0.94)
+				cs_port.add_child(block)
+		var rim := OmniLight3D.new()
+		rim.position = Vector3(-1,2,0.6)
+		rim.light_color = D.col(tint)
+		rim.light_energy = 2.2
+		cs_port.add_child(rim)
 	cs_box.visible = true
 	Sfx.talk("human" if fac != "umbral" else "tusk", 0.8)
 
@@ -1404,6 +1682,7 @@ func cs_next() -> void:
 	cs_t = 0.0
 	if cs_i >= cs_lines.size():
 		cs_box.visible = false
+		on_mode(main.mode)
 		main.block_t = 0.3
 		if cs_done.is_valid():
 			var cb2 = cs_done
@@ -1436,6 +1715,7 @@ func cutscene_join(fac:String) -> void:
 		lines = [{"who": lead, "col": f.col, "text": "You have a talent for leaving things worse than you found them. Good."},
 			{"who": lead, "col": f.col, "text": "This blade drinks fear. Feed it. The Covenant rewards results, never excuses."},
 			{"who": lead, "col": f.col, "text": "Hold Q, or RB, and let the dark answer. Fail us and it will answer for us."}]
+	lines.append({"who":lead,"col":f.col,"text": "You begin with "+", ".join(Game.temple_powers(fac,0))+". Complete three duties per promotion. Return to "+f.cap+" for assignments."})
 	cutscene(lines, fac)
 
 func cutscene_expelled(fac:String) -> void:
@@ -1678,7 +1958,15 @@ func draw_hint_line(c:Control, t:String, p:Vector2, centered:bool, col:Color, sz
 	var total := 0.0
 	for sg in segs:
 		total += measure_seg(sg, sz) + 26.0
+	while centered and total > c.size.x - 28 and sz > 14:
+		sz -= 2
+		total = 0.0
+		for sg in segs:
+			total += measure_seg(sg, sz) + 26.0
 	var x = p.x - (total - 26.0) / 2.0 if centered else p.x
+	if centered and not segs.is_empty():
+		c.draw_rect(Rect2(x - 16, p.y - 23, total + 6, 46), Color(0.016, 0.035, 0.067, 0.92))
+		c.draw_rect(Rect2(x - 16, p.y - 23, 4, 46), CYAN)
 	for sg in segs:
 		for k in String(sg[0]).split("+"):
 			if k == "":
@@ -1692,14 +1980,14 @@ func measure_seg(sg:Array, sz:int) -> float:
 	var w := 0.0
 	for k in String(sg[0]).split("+"):
 		if k != "":
-			w += maxf(26.0, font_b.get_string_size(k, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 14.0) + 6.0
+			w += (26.0 if k in BADGE_COL else maxf(26.0, font_b.get_string_size(k, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 14.0)) + 6.0
 	return w + font.get_string_size(sg[1], HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
 
 func draw_prompts(c:Control) -> void:
 	var vs = c.size
 	if prompt_show != "":
 		if prompt_small_show:
-			draw_hint_line(c, prompt_show, Vector2(vs.x / 2.0, vs.y - 96.0), true, Color(1.0, 0.76, 0.29, 0.8), 16)
+			draw_hint_line(c, prompt_show, Vector2(vs.x / 2.0, vs.y - 154.0), true, Color(1.0, 0.76, 0.29, 0.8), 16)
 		else:
 			draw_hint_line(c, prompt_show, Vector2(vs.x / 2.0, vs.y - 120.0), true, GOLD, 24)
 	if main.mode != "title":
@@ -1750,7 +2038,7 @@ func toggle_help() -> void:
 			g.add_child(lbl(keyt, 17, GOLD, false))
 		content.add_child(g)
 		if pad_on:
-			note("In menus: D-pad or left stick to move, A to select, B to go back, LB/RB to switch map tabs.")
+			note("Move with the D-pad or left stick. Scroll with the right stick. The shoulder buttons page through lists and switch map tabs.")
 	open("help", "Controls · " + {"space": "Flying in space", "surf": "Flying over a planet", "pad": "Landed", "foot": "On foot", "car": "Hover skimmer", "land": "Landing"}.get(key, ""), b)
 
 func choice(title:String, text:String, opts:Array, after:Callable = Callable()) -> void:
@@ -1784,6 +2072,8 @@ func open_maps(tab:String) -> void:
 	if tab == "city" and not main.on_planet():
 		tab = "system"
 	map_tab = tab
+	star_cursor = tab == "galaxy"
+	trigger_latch.clear()
 	var tabs := []
 	for t in (["city", "system", "galaxy"] if main.on_planet() else ["system", "galaxy"]):
 		var tt: String = t
@@ -1803,7 +2093,8 @@ func build_galaxy_map() -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
 	var map := DrawBox.new()
-	map.custom_minimum_size = Vector2(600, 460)
+	map.custom_minimum_size = Vector2(550, 460)
+	map.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	map.fn = draw_galaxy
 	map.mouse_filter = Control.MOUSE_FILTER_STOP
 	var _cb13 = func(e):
@@ -1816,14 +2107,20 @@ func build_galaxy_map() -> void:
 					bd = p.distance_to(e.position)
 					best = sy.i
 			if best >= 0:
-				gal_sel = best
-				render()
+				pick_star(best)
 	map.gui_input.connect(_cb13)
 	h.add_child(map)
 	var v := VBoxContainer.new()
-	v.custom_minimum_size = Vector2(320, 0)
-	h.add_child(v)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var details := ScrollContainer.new()
+	details.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.custom_minimum_size.y = 460
+	details.add_child(v)
+	h.add_child(details)
 	content.add_child(h)
+	var controls := "L2/R2 · Cycle   Cross · Options" if pad_style()=="ps" else "LT/RT · Cycle   A · Options"
+	v.add_child(lbl("D-pad / stick · Select star\n"+controls,15,DIM))
 	var sy: Dictionary = Game.gal[gal_sel]
 	var here: bool = gal_sel == int(Game.s.sys)
 	var d = Game.dist_ly(int(Game.s.sys), gal_sel)
@@ -1863,8 +2160,7 @@ func cycle_gal(dir:int) -> void:
 	var _ln16 = func(a, b): return Game.dist_ly(cur.i, a) < Game.dist_ly(cur.i, b)
 	list.sort_custom(_ln16)
 	var i = list.find(gal_sel)
-	gal_sel = list[(i + dir + list.size()) % list.size()]
-	render()
+	pick_star(list[(i + dir + list.size()) % list.size()])
 
 func gal_px(sy:Dictionary, sz:Vector2) -> Vector2:
 	return Vector2(sy.x / 100.0 * (sz.x - 30) + 15, sy.y / 70.0 * (sz.y - 30) + 15)
@@ -1906,12 +2202,14 @@ func draw_galaxy(c:Control) -> void:
 			if int(o.sys) == sy.i:
 				named = true
 		if named:
-			draw_text(c, p + Vector2(0, -14), sy.name, Color(0.85, 0.88, 0.95), 12, true)
+			var width := font.get_string_size(sy.name,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x*0.5+4
+			var label_pos := Vector2(clampf(p.x,width,sz.x-width),p.y-17 if p.y>37 else p.y+30)
+			draw_text(c,label_pos,sy.name,GOLD if sy.i==gal_sel else Color(0.85,0.88,0.95),16,true)
 		for o in objs:
 			if int(o.sys) == sy.i:
 				draw_text(c, p + Vector2(0, 22), "◆ JOB", GOLD, 12, true)
 		if sy.i == gal_sel:
-			c.draw_arc(p, 16, 0, TAU, 24, GOLD, 2)
+			bracket(c, p, 15, GOLD)
 	c.draw_arc(hp, 11, 0, TAU, 24, Color(1, 1, 1), 2)
 	draw_text(c, hp + Vector2(0, 34), "YOU", Color(1, 1, 1), 12, true)
 
@@ -1949,7 +2247,13 @@ func build_system_map() -> void:
 			var _cb14 = func():
 				main.space.set_nav(kk2)
 				close_all()
-			buttons.append(btn("Set course (autopilot)", _cb14, true, true))
+			buttons.append(btn("Orbit", _cb14, true, true))
+			for destination in pl.st:
+				var city_id: String = destination
+				var route = func():
+					main.space.set_nav(kk2,city_id)
+					close_all()
+				buttons.append(btn("Fly to "+Game.st[city_id].name, route))
 		var dist := ""
 		if main.mode == "space":
 			dist = D.fd((main.space.pos.distance_to(Game.pvec(pl)) - pl.R) * 4.0)
@@ -1961,6 +2265,8 @@ func build_city_map() -> void:
 	h.add_theme_constant_override("separation", 12)
 	var map := DrawBox.new()
 	map.custom_minimum_size = Vector2(470, 470)
+	map.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	map.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	map.fn = draw_city
 	map.mouse_filter = Control.MOUSE_FILTER_STOP
 	var _cb15 = func(e):
@@ -1972,8 +2278,13 @@ func build_city_map() -> void:
 	map.gui_input.connect(_cb15)
 	h.add_child(map)
 	var v := VBoxContainer.new()
-	v.custom_minimum_size = Vector2(360, 0)
-	h.add_child(v)
+	var details := ScrollContainer.new()
+	details.custom_minimum_size.y = 470
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.add_child(v)
+	h.add_child(details)
 	content.add_child(h)
 	var me: Vector3 = sf.me_pos()
 	var marks_l: Array = sf.city_marks()
@@ -1984,8 +2295,9 @@ func build_city_map() -> void:
 			var _cb16 = func():
 				sf.waypoint = Vector3(mm.x, 0, mm.z)
 				close_all()
-			var b = btn("%s  %s · %s" % [mk.l, mk.t, D.fd(Vector2(mk.x - me.x, mk.z - me.y if false else mk.z - me.z).length())], _cb16)
+			var b = btn("%s  %s · %s" % [mk.l, mk.t, D.fd(Vector2(mk.x - me.x, mk.z - me.z).length())], _cb16)
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			v.add_child(b)
 	v.add_child(lbl("People with work (☀ good / ☾ bad)", 16, GOLD, false))
 	for mk in marks_l:
@@ -2011,7 +2323,7 @@ func build_city_map() -> void:
 				v.add_child(btn(mk.t + " · Auto-land", _cb18))
 			else:
 				v.add_child(lbl(mk.t, 15, DIM, false))
-	note("Click the map to drop your own marker. Gold diamond = your job.")
+	note("Green · You    Gold diamond · Job    Numbers · Pads    Click to mark")
 
 func city_px(x:float, z:float, sz:Vector2) -> Vector2:
 	var sf = main.surf
@@ -2029,16 +2341,45 @@ func draw_city(c:Control) -> void:
 	c.draw_rect(Rect2(Vector2.ZERO, sz), D.col(D.shade(sf.pt.g, 0.6)))
 	if sf.map_tex != null:
 		c.draw_texture_rect(sf.map_tex, Rect2(Vector2.ZERO, sz), false)
+	var me: Vector3 = sf.me_pos()
+	var mp := city_px(me.x, me.z, sz).clamp(Vector2.ONE*10,sz-Vector2.ONE*10)
+	var used: Array[Vector2] = [mp]
+	var marks := []
 	for mk in sf.city_marks():
-		var p = city_px(mk.x, mk.z, sz)
+		var origin := city_px(mk.x, mk.z, sz)
+		var p := origin
+		for i in 97:
+			var radius := ceili(i/12.0)*17
+			p = (origin + Vector2.from_angle(i*2.4)*radius).round().clamp(Vector2.ONE*16,sz-Vector2.ONE*16)
+			var clear := true
+			for other in used:
+				if p.distance_to(other) < 31:
+					clear = false
+					break
+			if clear: break
+		used.append(p)
+		if p.distance_to(origin) > 13:
+			c.draw_line(origin,p,Color("dce9f7"),2)
+			c.draw_circle(origin,3,Color.WHITE)
+		marks.append([p,mk])
+	for entry in marks:
+		var p: Vector2 = entry[0]
+		var mk: Dictionary = entry[1]
+		var col := GOLD
+		var label := "!"
 		if mk.k == "door":
-			c.draw_circle(p, 10, D.col(mk.c))
-			draw_text(c, p + Vector2(0, 5), mk.l, Color(0.05, 0.05, 0.05), 13, true)
+			col = D.col(mk.c).lightened(0.22)
+			label = mk.l
 		elif mk.k == "giver":
-			c.draw_circle(p, 6, GOLD if mk.good else BAD)
-			draw_text(c, p + Vector2(0, 4), "!", Color(0.05, 0.05, 0.05), 11, true)
-		elif mk.k == "pad":
-			c.draw_rect(Rect2(p - Vector2(8, 8), Vector2(16, 16)), Color(1, 0.76, 0.23) if not mk.occ else Color(0.5, 0.45, 0.35))
+			if not mk.good: col = BAD
+		else:
+			col = DIM if mk.occ else GOLD
+			label = str(mk.i+1)
+		var frame := Rect2(p-Vector2(13,13),Vector2(26,26))
+		c.draw_rect(frame.grow(2),Color("050e18"))
+		c.draw_rect(frame,Color("101b2b"))
+		c.draw_rect(frame,col,false,2)
+		draw_text(c,p+Vector2(0,6),label,col,16,true,font_b)
 	var wp = sf.quest_waypoint()
 	if wp != null:
 		var q = city_px(wp.p.x, wp.p.z, sz)
@@ -2046,10 +2387,10 @@ func draw_city(c:Control) -> void:
 	if sf.waypoint != null:
 		var q2 = city_px(sf.waypoint.x, sf.waypoint.z, sz)
 		c.draw_arc(q2, 8, 0, TAU, 16, Color(1, 1, 1), 2)
-	var me: Vector3 = sf.me_pos()
-	var mp = city_px(me.x, me.z, sz)
-	c.draw_circle(mp, 7, Color(0.4, 1, 0.5))
-	draw_text(c, mp + Vector2(0, -12), "YOU", Color(0.4, 1, 0.5), 12, true)
+	c.draw_circle(mp,10,Color("051422"))
+	c.draw_circle(mp,6,Color("41ffab"))
+	bracket(c,mp,10,Color("41ffab"))
+	c.draw_rect(Rect2(Vector2.ZERO,sz),Color("53859a"),false,2)
 
 # ------------------------------------------------------------------ talking to a job giver
 func open_talk(n:Dictionary, sf) -> void:
@@ -2077,7 +2418,7 @@ func open_talk(n:Dictionary, sf) -> void:
 	open("talk", n.name, b)
 
 # ------------------------------------------------------------------ shops
-func open_shop(k:String, se:Dictionary) -> void:
+func open_shop(k:String, se:Dictionary, outfit:String = "") -> void:
 	var titles = {"market": "Market", "armory": "Armory", "ship": "Pad terminal", "service": "Fuel & repair", "cantina": "Cantina", "tailor": "Tailor", "hub": "Faction hub",
 		"dealer": "Skimmer dealer", "bounty": "Bounty office", "sage": "Hermit sage", "relic": "Relic stall"}
 	var b: Callable
@@ -2094,15 +2435,19 @@ func open_shop(k:String, se:Dictionary) -> void:
 		"sage": b = func(): shop_sage()
 		"relic": b = func(): shop_relic()
 	preview_look = Game.s.look.duplicate()
+	if k == "tailor" and Vox.OUTFITS.has(outfit):
+		preview_look.b = outfit
 	open(k, titles.get(k, k) + " · " + se.name, b)
 
 func shop_market(se:Dictionary) -> void:
 	var s: Dictionary = Game.s
 	var room: int = Game.stats().cargo - Game.cargo_used()
 	note("Cargo %d / %d · Credits %s. Prices change over time and between planet types." % [Game.cargo_used(), Game.stats().cargo, D.cr(s.credits)])
+	if Game.haggle_result(se) > 0:
+		note("Haggled prices · 10% off purchases today")
 	for g in D.GOODS:
 		var p = Game.price(se, g.id)
-		var buy = int(ceil(p * 1.05 * Game.price_mul()))
+		var buy = Game.market_buy_price(se, g.id)
 		var sell = int(floor(p * 0.95))
 		var have = int(s.cargo.get(g.id, 0))
 		var gid: String = g.id
@@ -2344,33 +2689,70 @@ func shop_hub(se:Dictionary) -> void:
 	content.add_child(lbl(f.n, 26, D.col(f.col), false))
 	content.add_child(lbl(f.lore, 18, DIM))
 	var fid: String = se.hub
-	if s.get("fac", "") == fid:
-		content.add_child(lbl("You are a %s of the %s. Jobs done for them: %d." % [Game.rank_name(), f.n, int(s.facjobs)], 18, GOOD))
-		note("Power (Q / RB): %s: %s" % [f.power, f.pd])
-		note("Job givers in faction cities sometimes offer faction jobs that pay 60% more and raise your rank.")
-		var _cb31 = func():
-			s.fac = ""
-			toast("You left the " + f.n, "w")
-			render()
-		content.add_child(btn("Leave the faction", _cb31))
-	elif s.get("fac", "") != "":
-		content.add_child(lbl("You already serve the %s. They will not have you here." % D.FAC[s.fac].n, 18, BAD))
+	var member: bool = s.fac == fid
+	var allowed: bool = s.karma >= f.need if fid=="lumen" else s.karma <= f.need
+	if not member and s.fac != "":
+		note("You serve the "+D.FAC[s.fac].n+". Leave that faction before taking a new oath.")
+		return
+	var q = s.quest
+	var trial: bool = q != null and q.get("temple",false) and q.st == se.id
+	if member:
+		sec(Game.rank_name()+"   ·   "+str(int(s.facjobs))+" duties completed")
+		if Game.rank_i()<3:
+			note("%d more for %s" % [3-int(s.facjobs)%3,f.ranks[Game.rank_i()+1]])
 	else:
-		var need: int = f.need
-		var ok: bool = (s.karma >= need) if need > 0 else (s.karma <= need)
-		content.add_child(lbl("To join you need karma %s%d (yours: %+d)." % [">= " if need > 0 else "<= ", need, int(s.karma)], 18, GOLD))
-		var _cb32 = func():
+		note("Karma %+d   ·   Need %s%d to join" % [int(s.karma),"at least +" if fid=="lumen" else "at most ",int(f.need)])
+	if trial and q.state == "return":
+		var claim = func():
+			if s.quest == null or s.quest.state!="return": return
+			close_all()
+			main.surf.objective = null
+			Game.finish_quest()
+			if not cs_box.visible:
+				var line := "Your oath awaits. Speak to me again to join." if not member and (s.karma>=f.need if fid=="lumen" else s.karma<=f.need) else "Your work is recorded. Return when you are ready for the next duty."
+				cutscene([{"who":"Aveline" if fid=="lumen" else "Vharruk","col":f.col,"text":line}],fid)
+		content.add_child(btn("Report · "+q.title+"   +"+D.cr(q.reward),claim,true,true))
+	elif not member and allowed:
+		var join_order = func():
 			s.fac = fid
+			s.facjobs = int(s.get("order_progress",{}).get(fid,0))
+			s.pow_sel = "ward" if fid=="lumen" else "grip"
 			s.weap.blade = true
 			s.blade_col = f.col
 			s.eq = "blade"
-			if main.surf.me:
-				main.surf.equip("blade")
+			if main.surf.me: main.surf.equip("blade")
+			Game.save()
 			Sfx.play("quest")
 			close_all()
 			cutscene_join(fid)
-		content.add_child(btn("Join the " + f.n, _cb32, ok, true))
-		note("Joining gives you a %s beam blade and a faction power: %s." % ["cyan" if fid == "lumen" else "red", f.pd])
+		content.add_child(btn("Join the "+f.n,join_order,true,true))
+	elif se.kind=="capital" and (not member or Game.rank_i()<3):
+		if q==null:
+			var duty := Game.temple_task(se)
+			var take = func():
+				close_all()
+				main.surf.start_trial(duty)
+			card(duty.title,"%+d karma" % duty.karma,duty.text,[btn("Accept duty",take,true,true)])
+		else:
+			note(("Active duty · " if trial else "Finish or drop your current job first · ")+q.obj)
+	elif not member:
+		note("Visit "+f.cap+" in the capital for initiation duties.")
+	sec("Powers   ·   Hold Q or RB to choose")
+	for tier in 4:
+		var known := member and tier<=Game.rank_i()
+		content.add_child(lbl(f.ranks[tier]+"   ·   "+", ".join(Game.temple_powers(fid,tier)),16,GOOD if known else DIM))
+	if member:
+		var leave = func():
+			var confirm = func():
+				if not s.has("order_progress"): s.order_progress = {}
+				s.order_progress[fid] = int(s.facjobs)
+				s.fac = ""
+				s.facjobs = 0
+				s.pow_sel = ""
+				Game.save()
+				toast("You left the "+f.n,"w")
+			choice("Leave "+f.n+"?","You keep your rank here, but lose access to its powers until you rejoin.",[{"t":"Stay","fn":func(): open_shop("hub",se)},{"t":"Leave","fn":confirm}])
+		content.add_child(btn("Leave the faction",leave,not trial))
 
 ## The pad terminal: everything for your ship in one place.
 func open_terminal(se:Dictionary) -> void:
@@ -2387,19 +2769,23 @@ func shop_dealer() -> void:
 		if owned:
 			var _use = func():
 				s.skim = kid
-				main.surf.respawn_car()
+				main.surf.spawn_car()
+				Game.save()
 				Sfx.play("door")
 				render()
 			bb.append(btn("Ride this" if s.get("skim", "drifter") != id else "Riding", _use, s.get("skim", "drifter") != id, true))
 		else:
 			var pr = int(int(k.p) * Game.price_mul())
 			var _buy = func():
+				if s.get("skims", {}).get(kid, false) or s.credits < pr:
+					return
 				s.credits -= pr
 				if not s.has("skims"):
 					s.skims = {}
 				s.skims[kid] = true
 				s.skim = kid
-				main.surf.respawn_car()
+				main.surf.spawn_car()
+				Game.save()
 				Sfx.play("quest")
 				toast("The %s is yours. It's waiting by your ship." % k.n, "g")
 				render()
@@ -2469,7 +2855,7 @@ func make_preview() -> void:
 	preview_vp.size = Vector2i(260, 380)
 	preview_vp.own_world_3d = true
 	preview_vp.transparent_bg = true
-	preview_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	preview_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	add_child(preview_vp)
 	var c := Camera3D.new()
 	c.position = Vector3(0, 1.0, 3.4)
@@ -2540,6 +2926,8 @@ func shop_tailor() -> void:
 		var _cb34 = func():
 			preview_look.b = kk
 			render()
+			focus_idx = 0
+			scroll.scroll_vertical = 0
 		card(o.n + (" ✓" if s.look.b == k else ""), "Owned" if owned else D.cr(int(o.p * Game.price_mul())), o.d, [btn("Preview", _cb34)])
 	sec("Helmets and hats")
 	for k in Vox.HELMS:
@@ -2549,4 +2937,6 @@ func shop_tailor() -> void:
 		var _cb35 = func():
 			preview_look.h = kk2
 			render()
+			focus_idx = 0
+			scroll.scroll_vertical = 0
 		card(o2.n + (" ✓" if s.look.h == k else ""), "Owned" if owned2 else D.cr(int(o2.p * Game.price_mul())), o2.d, [btn("Preview", _cb35)])

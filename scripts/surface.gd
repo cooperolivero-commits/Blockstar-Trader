@@ -136,7 +136,19 @@ func clear() -> void:
 	se = null
 
 # ------------------------------------------------------------------ city generation
+var slice_start := 0
+
+func slice_due() -> bool:
+	if not main.streaming or Time.get_ticks_usec()-slice_start < 9500:
+		return false
+	return true
+
+func next_slice() -> void:
+	await get_tree().process_frame
+	slice_start = Time.get_ticks_usec()
+
 func build(s_:Dictionary) -> void:
+	slice_start = Time.get_ticks_usec()
 	clear()
 	se = s_
 	pt = D.PT[se.pt]
@@ -148,11 +160,14 @@ func build(s_:Dictionary) -> void:
 	goff = gw / 2
 	grid = PackedByteArray()
 	grid.resize(gw * gw)
+	roofs.resize(gw * gw)
+	roofs.fill(0)
 	if is_interior():
-		build_interior()
+		await build_interior()
 		return
-	main.set_surface_env(D.col(pt.sky), D.col(pt.g))
-	main.sun.rotation_degrees = Vector3(-55, 35, 0)
+	if not main.streaming:
+		main.set_surface_env(D.col(pt.sky), D.col(pt.g))
+		main.sun.rotation_degrees = Vector3(-55, 35, 0)
 	# ground
 	var gm := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -169,13 +184,6 @@ func build(s_:Dictionary) -> void:
 		gmat.metallic = 0.25
 		gmat.roughness = 0.25
 		gm.position.y = sea_y
-		var pad_box := MeshInstance3D.new()
-		var pbm := BoxMesh.new()
-		pbm.size = Vector3(size + 60, 8, size + 200)
-		pad_box.mesh = pbm
-		pad_box.position = Vector3(0, -4.0, 70)
-		pad_box.material_override = Vox.tint(pt.g)
-		root.add_child(pad_box)
 	if pt.get("ocean", false):
 		gmat.albedo_color = D.col(0x2a6ab8)
 		gmat.metallic = 0.3
@@ -196,24 +204,29 @@ func build(s_:Dictionary) -> void:
 	shop_rooms.clear()
 	props_i.clear()
 	city = CityGen.new()
-	city.build(self, acc, em)
+	await city.build(self, acc, em)
 	# parked ships on occupied pads
 	for p in pads:
 		if p.occ:
+			if slice_due(): await next_slice()
 			var sh = Vox.ship(D.SHIPS[r.randi_range(0, D.SHIPS.size() - 1)].v, 1.0)
 			root.add_child(sh)
-			sh.position = p.pos + Vector3(0, 1.2, 0)
+			sh.position = p.pos + Vox.landing_offset(sh)
 			sh.rotation.y = r.randf() * TAU
 			Vox.park(sh)
 	root.add_child(Vox.mi([Vox.to_mesh(acc), null]))
 	var emn = Vox.mi([null, Vox.to_mesh(em)])
 	root.add_child(emn)
+	if slice_due(): await next_slice()
 	scatter_props()
-	build_terrain()
-	spawn_people()
+	await build_terrain()
+	build_cloud_layer()
+	landscape_details()
+	await spawn_people()
 	spawn_traffic()
+	update_traffic(0.0)
 	build_objective()
-	build_map_tex()
+	await build_map_tex()
 
 func is_interior() -> bool:
 	return se != null and se.kind in ["station", "freighter", "deck"]
@@ -243,8 +256,8 @@ func build_interior() -> void:
 	InteriorGen.new().build(self, acc, em)
 	root.add_child(Vox.mi([Vox.to_mesh(acc), null]))
 	root.add_child(Vox.mi([null, Vox.to_mesh(em)]))
-	spawn_people()
-	build_map_tex()
+	await spawn_people()
+	await build_map_tex()
 
 func teleport(p:Vector3) -> void:
 	if main.mode == "car":
@@ -281,6 +294,15 @@ func mark(x0:float, z0:float, w:float, d:float, h:float) -> void:
 			if gx >= 0 and gx < gw and gz >= 0 and gz < gw:
 				grid[gx + gz * gw] = maxi(grid[gx + gz * gw], hh)
 
+var roofs := PackedByteArray()
+
+func air_height(x:float, z:float) -> int:
+	var ix := floori(x) + goff
+	var iz := floori(z) + goff
+	if ix < 0 or iz < 0 or ix >= gw or iz >= gw:
+		return 0
+	return maxi(hgt(x, z), maxi(roofs[ix + iz * gw], ceil_at(x, z)))
+
 func hgt(x:float, z:float) -> int:
 	var gx = int(floor(x)) + goff
 	var gz = int(floor(z)) + goff
@@ -299,31 +321,55 @@ func setup_terrain() -> void:
 	tnoise.fractal_octaves = 4
 	tnoise2 = FastNoiseLite.new()
 	tnoise2.seed = int(se.seed) + 7
-	tnoise2.frequency = 0.011
+	tnoise2.frequency = 0.0058
+	tnoise2.fractal_octaves = 2
 	tamp = {"terran": 70.0, "desert": 45.0, "ice": 90.0, "lava": 80.0, "jungle": 60.0, "ocean": 0.0, "barren": 75.0, "gas": 0.0, "core": 50.0}.get(se.pt, 60.0)
 	sea_y = -6.0 if pt.get("water", false) and not pt.get("ocean", false) else (-0.2 if pt.get("ocean", false) else -1000.0)
 
 func city_flat(x:float, z:float) -> float:
 	# 0 inside the city and its pad strip, rising to 1 over 220 m
-	var dx = maxf(0.0, absf(x) - (half + 30.0))
-	var dz = maxf(0.0, -z - (half + 30.0))
-	dz = maxf(dz, z - (half + 140.0))
-	var d = sqrt(dx * dx + dz * dz)
+	# Blend a circular settlement footprint with the rectangular port approach.
+	var town := maxf(0.0, Vector2(x, z).length() - half - 25.0)
+	var dx := maxf(0.0, absf(x) - 134.0)
+	var dz := maxf(0.0, absf(z - half - 35.0) - 88.0)
+	var d := minf(town, Vector2(dx, dz).length())
 	return smoothstep(0.0, 220.0, d)
 
 func terr_raw(x:float, z:float) -> float:
 	if tnoise == null or tamp <= 0.0:
 		return 0.0
-	var n = tnoise.get_noise_2d(x, z) * 0.85 + tnoise2.get_noise_2d(x, z) * 0.15
-	var h = (n * 0.5 + 0.5)
-	h = pow(h, 1.6) * tamp * 2.2 - tamp * 0.25
-	return h * city_flat(x, z)
+	var blend := city_flat(x, z)
+	if blend <= 0.0:
+		return 0.0
+	var n := tnoise.get_noise_2d(x, z)
+	var detail := tnoise2.get_noise_2d(x, z)
+	var ridge := 1.0 - absf(n + detail * 0.18)
+	var rise := smoothstep(-0.48, 0.64, n)
+	var h := 0.0
+	match se.pt:
+		"desert":
+			var dunes := sin(z * 0.031 + x * 0.009 + n * 5.0)
+			h = 0.22 + 0.16 * dunes + 0.98 * smoothstep(0.1, 0.38, n) + detail * 0.06
+		"ice", "barren":
+			h = pow(ridge, 4.0) * 1.54 + detail * 0.17 - 0.07
+		"lava":
+			h = 0.16 + smoothstep(0.075, 0.34, absf(n)) * 0.89 + detail * 0.24
+		"jungle":
+			h = rise * 1.38 + detail * 0.22 - 0.18
+		_:
+			h = rise * 0.75 + pow(ridge, 6.0) * 0.68 * rise + detail * 0.14 - 0.09
+	return h * tamp * blend
 
+# Mesh and collision sample the same column centres, including across the LOD seam.
 func terr_at(x:float, z:float) -> float:
-	var h = terr_raw(x, z)
-	if h > -1.0 or sea_y < -100.0:
-		return maxf(0.0, floorf(h / TQ) * TQ)
-	return sea_y - 2.0
+	if tnoise == null or tamp <= 0.0:
+		return 0.0
+	var offset: float = half * 0.3
+	var cell := 8.0 if maxf(absf(x), absf(z - offset)) < 648.0 else 24.0
+	var h := terr_raw((floorf(x / cell) + 0.5) * cell, (floorf((z - offset) / cell) + 0.5) * cell + offset)
+	if h < -1.0 and sea_y > -100.0:
+		return sea_y - 2.0
+	return maxf(0.0, floorf(h / TQ) * TQ)
 
 ## Walkable floor: terrain, raised to the deck of any landing pad.
 ## True when (x, z) is inside the parked ship's hull footprint.
@@ -353,7 +399,7 @@ func terr_col(h:float, rr:RandomNumberGenerator) -> Color:
 	var rock = D.col(pt.g2).darkened(0.25).lerp(Color(0.45, 0.43, 0.42), 0.5)
 	var c: Color
 	var t = h / maxf(1.0, tamp * 1.6)
-	if false:
+	if h <= 2.0 and pt.get("water", false):
 		c = Color(0.86, 0.8, 0.6) if not se.pt in ["ice"] else Color(0.85, 0.9, 0.95)
 	elif t < 0.35:
 		c = g
@@ -365,8 +411,69 @@ func terr_col(h:float, rr:RandomNumberGenerator) -> Color:
 		c = Color(0.95, 0.97, 1.0) if se.pt in ["terran", "ice", "jungle", "core", "barren"] else rock.lightened(0.2)
 	if pt.get("lava", false) and t < 0.2:
 		c = c.lerp(Color(0.5, 0.18, 0.08), 0.4)
-	var j = rr.randf_range(-0.05, 0.05)
+	if se.pt == "desert":
+		c = c.lerp(Color(0.86, 0.48, 0.23), 0.32)
+	if se.pt == "ice":
+		c = Color(0.30, 0.56, 0.75).lerp(Color(0.94, 0.98, 1.0), smoothstep(0.02, 0.68, t))
+	if se.pt == "lava" and t < 0.105:
+		c = Color(1.0, 0.34, 0.055)
+	var j = rr.randf_range(-0.026, 0.026) + 0.038 * sin(floorf(h / 8.0) * 2.4)
 	return Color(clampf(c.r + j, 0, 1), clampf(c.g + j, 0, 1), clampf(c.b + j, 0, 1))
+
+# A single batched cloud layer leaves the approach to the pads open.
+func build_cloud_layer() -> void:
+	if se.pt in ["barren", "lava"]:
+		return
+	var gen := D.rng(int(se.seed) + 819)
+	var blocks := Vox.Acc.new()
+	for i in 94:
+		var a := gen.randf_range(0, TAU)
+		var radius := gen.randf_range(640, 3500)
+		var origin := Vector3(cos(a) * radius, gen.randf_range(390, 570), sin(a) * radius)
+		var span := gen.randf_range(85, 245)
+		for j in 4:
+			var p := origin + Vector3((j - 1.5) * span * 0.29, j * 8, gen.randf_range(-42, 42))
+			Vox.box(blocks, p, Vector3(span * 0.57, 19 + j * 5, span * 0.62), 0xd7e3fa if j < 2 else 0xf5efff, true)
+	var layer := Vox.mi([Vox.to_mesh(blocks), null], root, false)
+	var drift := layer.create_tween().set_loops().set_trans(Tween.TRANS_SINE)
+	drift.tween_property(layer, "position:x", 280.0, 110.0)
+	drift.tween_property(layer, "position:x", 0.0, 110.0)
+
+# Group props in seeded groves rather than scattering a uniform carpet.
+func landscape_details() -> void:
+	var gen := D.rng(int(se.seed) + 234)
+	var rocks := Vox.Acc.new()
+	var trees := []
+	var ocean: bool = pt.get("ocean", false)
+	for i in 80:
+		var a := gen.randf() * TAU
+		var center := Vector2.from_angle(a) * gen.randf_range(half + 18, half + 810)
+		if center.y > half - 14 and absf(center.x) < 150:
+			continue
+		if ocean and (absf(center.x) < half + 110 and absf(center.y - 40) < half + 150):
+			continue
+		for j in 8:
+			var p := center + Vector2(gen.randf_range(-38, 38), gen.randf_range(-38, 38))
+			if p.length() < half + 8 or (p.y > half - 14 and absf(p.x) < 148):
+				continue
+			var y := terr_at(p.x, p.y)
+			if y < sea_y:
+				continue
+			var pos := Vector3(p.x, y, p.y)
+			if not ocean and not pt.trees.is_empty() and j < 5:
+				trees.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * gen.randf_range(0.85, 1.9)), pos))
+				mark(p.x - 0.3, p.y - 0.3, 0.6, 0.6, y + 4.0)
+			else:
+				var sz := gen.randf_range(1.2, 4.7)
+				var col: int = 0x4b5767 if ocean else pt.g2
+				var height := sz * (1.7 if se.pt == "ice" or ocean else 0.64)
+				mark(p.x - sz/2, p.y - sz/2, sz, sz, y + height + sz * 0.25)
+				Vox.box(rocks, pos - Vector3(sz/2, 0.2, sz/2), Vector3(sz, height, sz), D.shade(col, 0.76))
+				Vox.box(rocks, pos + Vector3(-sz*0.35, height - 0.24, -sz*0.35), Vector3(sz*0.7, sz*0.25, sz*0.7), 0xe0f2ff if se.pt == "ice" else col)
+	if not trees.is_empty():
+		multi(Vox.prop(pt.trees[0], 0), trees)
+	if not rocks.v.is_empty():
+		Vox.mi([Vox.to_mesh(rocks), null], root)
 
 func build_terrain() -> void:
 	if tamp <= 0.0:
@@ -375,12 +482,13 @@ func build_terrain() -> void:
 	var buf := PackedFloat32Array()
 	var cnt := 0
 	# two rings: fine 8 m columns near the city, coarse 24 m columns to the horizon
-	for ring in [[8.0, 0.0, 640.0], [24.0, 640.0, 2700.0]]:
+	for ring in [[8.0, 0.0, 648.0], [24.0, 648.0, 2688.0]]:
 		var cs: float = ring[0]
 		var r0: float = ring[1]
 		var r1: float = ring[2]
 		var n = int(r1 / cs)
 		for iz in range(-n, n):
+			if slice_due(): await next_slice()
 			for ix in range(-n, n):
 				var x = (ix + 0.5) * cs
 				var z = (iz + 0.5) * cs + half * 0.3
@@ -391,10 +499,13 @@ func build_terrain() -> void:
 				if h < 0.0:
 					continue
 				if h < 1.0:
-					h = -0.06
-				var bot = minf(-8.0, sea_y - 4.0)
+					h = 0.0 if sea_y > -100.0 else -0.06
+				var bot = sea_y - 4.0 if sea_y > -100.0 else -8.0
 				var hh = h - bot
 				var c = terr_col(h, rr)
+				if h <= 0.0:
+					var soil := D.col(pt.g).lerp(D.col(pt.g2), 0.12 + 0.09 * sin(x * 0.044 + z * 0.028))
+					c = soil.lerp(c, 0.31 * city_flat(x, z))
 				# transform rows: basis x, origin x / basis y, origin y / basis z, origin z
 				buf.append_array([cs, 0.0, 0.0, x, 0.0, hh, 0.0, bot + hh * 0.5, 0.0, 0.0, cs, z, c.r, c.g, c.b, 1.0])
 				cnt += 1
@@ -412,6 +523,7 @@ func build_terrain() -> void:
 	mmi.multimesh = mm
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
 	mat.roughness = 1.0
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -601,16 +713,7 @@ func tree_at(p:Vector3) -> void:
 
 func scatter_props() -> void:
 	var kinds: Array = pt.trees
-	# lamps along streets (multimesh)
-	var lamp: Array = Vox.prop("lamp")
-	var tf := []
-	for k in N + 1:
-		var x = -half + k * CELL
-		var z = -half + 8.0
-		while z < half:
-			tf.append(Transform3D(Basis.IDENTITY, Vector3(x + 0.6, 0, z)))
-			z += 27.0
-	multi(lamp, tf)
+	# CityGen already places lamps along the actual street network.
 	if kinds.is_empty():
 		return
 	for kind in kinds:
@@ -695,25 +798,26 @@ func ceil_at(x:float, z:float) -> int:
 ## A top-down picture of the town for the city map: roads, buildings, plaza.
 func build_map_tex() -> void:
 	var ext = half + 90.0
-	var n := 256
+	var n := 470
 	var img = Image.create(n, n, false, Image.FORMAT_RGB8)
-	var ground = D.col(D.shade(pt.g, 0.6))
-	var road := Color(0.3, 0.32, 0.36)
+	var ground := Color("0b1928")
+	var road := Color("315870")
 	for py in n:
+		if slice_due(): await next_slice()
 		for px in n:
 			var x = float(px) / n * ext * 2.0 - ext
 			var z = float(py) / n * ext * 2.0 - ext + 40.0
 			var gx = int(floor(x)) + goff
 			var gz = int(floor(z)) + goff
-			var c = ground
+			var c = Color("132b3e") if px % 47 == 0 or py % 47 == 0 else ground
 			if gx >= 0 and gx < gw and gz >= 0 and gz < gw:
 				var hgt_v: int = grid[gx + gz * gw]
 				if hgt_v > 0:
-					c = Color(0.55, 0.58, 0.64).lightened(clampf(hgt_v / 120.0, 0.0, 0.4))
+					c = Color("486478").lightened(clampf(hgt_v / 150.0, 0.0, 0.32))
 					if ceil[gx + gz * gw] > 0:
-						c = Color(0.75, 0.68, 0.5)
+						c = Color("c49353")
 				elif ceil[gx + gz * gw] > 0:
-					c = Color(0.62, 0.55, 0.42)
+					c = Color("6d5339")
 				elif roadm[gx + gz * gw] != 0:
 					c = road
 			img.set_pixel(px, py, c)
@@ -859,6 +963,7 @@ func street_near(rad:float) -> Vector3:
 func spawn_people() -> void:
 	# a shopkeeper behind every counter
 	for room in shop_rooms:
+		if slice_due(): await next_slice()
 		var kp: Vector3 = room.keeper
 		var opts = {"name": D.who(r), "role": room.kind}
 		if room.kind == "hub" and se.hub != "":
@@ -869,11 +974,16 @@ func spawn_people() -> void:
 		kpn.node.rotation.y = kpn.yaw
 		# a customer or two browsing
 		for c2 in r.randi_range(0, 2):
-			var bp: Vector3 = room.to_w.call(Vector3(r.randf_range(-room.w / 2 + 3, room.w / 2 - 3), 0, r.randf_range(-room.d / 2 + 3, room.d / 2 - 6)))
+			# Keep patrons beside the aisle, clear of displays and the till.
+			var aisle := 3.9 if room.kind == "dealer" else minf(3.0, room.w / 2 - 4.0)
+			var bp: Vector3 = room.to_w.call(Vector3(aisle if c2 else -aisle, 0, r.randf_range(-2.0, 0.5)))
+			if not free_at(bp.x, bp.z, 0.35, 0):
+				continue
 			var cu = add_npc("patron", bp)
 			cu.yaw = r.randf() * TAU
 	var counts = {"village": 12, "city": 30, "capital": 28, "core": 44, "station": 16, "freighter": 6, "deck": 0}
 	for i in counts.get(se.kind, 20):
+		if slice_due(): await next_slice()
 		var n = add_npc("civ", rand_street())
 		n.tgt = rand_street()
 	# guards
@@ -942,12 +1052,62 @@ func spawn_people() -> void:
 		pass
 
 # ------------------------------------------------------------------ jobs in the world
+func start_trial(q:Dictionary) -> void:
+	if Game.s.quest != null: return
+	Game.s.quest = q
+	build_objective()
+	Game.save()
+	Game.changed.emit()
+	var speaker := "Aveline" if q.good else "Vharruk"
+	main.ui.cutscene([{"who":speaker,"col":D.FAC[q.fac].col,"text":q.text}],q.fac)
+
+func relay_panel() -> void:
+	var q = Game.s.quest
+	var tone := 1 + posmod(int(se.seed)+int(q.n)*2+int(q.step),3)
+	var answer := tone if q.good else 4-tone
+	var options := []
+	for i in range(1,4):
+		var channel: int = i
+		var tune = func():
+			if channel != answer:
+				Sfx.play("tick")
+				main.ui.toast("Signal lost. Try the relay again.","w")
+				return
+			q.n = int(q.n)+1
+			objective.node.queue_free()
+			objective = null
+			Sfx.play("coin")
+			if q.n >= q.count:
+				q.state = "return"
+				q.obj = q.title
+			else:
+				q.obj = ("Restore the signal" if q.good else "Invert the signal")+" · %d/%d" % [int(q.n)+1,int(q.count)]
+				build_objective()
+			main.ui.toast("Return to "+D.FAC[q.fac].cap if q.state=="return" else q.obj,"g")
+		options.append({"t":"Channel %d    %s" % [i,"■".repeat(i)],"fn":tune})
+	var rule := "Match the incoming pulse." if q.good else "Invert the pulse. The two channels must add up to four."
+	main.ui.choice(q.title,rule+"   Incoming   "+"■".repeat(tone),options)
+
 func build_objective() -> void:
 	objective = null
 	var q = Game.s.quest
 	if q == null or q.st != se.id or q.state != "go":
 		return
 	match q.t:
+		"relay":
+			var points := [Vector3(-4.5,0,0),Vector3(4.5,0,-5),Vector3(0,0,24),Vector3(-24,0,-5),Vector3(24,0,-5),Vector3(0,0,-29)]
+			var index := int(q.n) if int(q.step)<0 else posmod(int(q.step)+int(q.n)*5,points.size())
+			var point: Vector3 = points[index]
+			var m := MeshInstance3D.new()
+			var cube := BoxMesh.new()
+			cube.size = Vector3(0.62,0.62,0.62)
+			m.mesh = cube
+			m.position = point+Vector3.UP*1.25
+			m.material_override = Vox.glow(D.FAC[q.fac].col,1.6)
+			m.rotation.z = PI/4
+			root.add_child(m)
+			m.create_tween().set_loops().tween_property(m,"rotation:y",TAU,3.0).as_relative()
+			objective = {"k":"relay","pos":point,"node":m}
 		"fetch", "steal":
 			var p = street_far(80, 320)
 			var m := MeshInstance3D.new()
@@ -997,7 +1157,7 @@ func build_objective() -> void:
 			var pc = street_far(90, 320)
 			var rc = add_npc("patient", pc, {"name": q.patient})
 			rc.tgt = pc
-			objective = {"k": "courier", "pos": pc, "npc": rc, "t": 120.0}
+			objective = {"k": "courier", "pos": pc, "npc": rc, "t": float(q.get("remaining",120.0))}
 		"duel":
 			var pd = street_near(50.0)
 			var du = add_npc("foe", pd, {"name": q.target, "hp": 180.0, "hostile": false, "bar": true, "blade": 0xff8a3a, "shirt": 0x8a2a6a})
@@ -1069,6 +1229,10 @@ func quest_waypoint():
 	if q == null or q.st != se.id:
 		return null
 	if q.state == "return":
+		if q.get("temple",false):
+			for door in doors:
+				if door.kind=="hub":
+					return {"p":door.pos,"t":"Return to "+door.name}
 		for n in npcs:
 			if n.kind == "giver" and n.get("mine", false):
 				return {"p": n.pos, "t": "Return to " + n.name}
@@ -1232,10 +1396,13 @@ func check_special(dt:float) -> void:
 				objective.pos = objective.cps[0]
 		"courier":
 			objective.t -= dt
+			if q.get("temple",false): q.remaining = maxf(0,objective.t)
 			if objective.t <= 0.0:
-				main.ui.toast("Too late. The wedding is off and it's sort of your fault.", "b")
+				main.ui.toast("Dispatch expired. Return to the temple to retry." if q.get("temple",false) else "Too late. The wedding is off and it's sort of your fault.", "b")
 				Game.s.quest = null
 				objective = null
+				Game.save()
+				Game.changed.emit()
 				return
 			main.ui.prompt("Letter for %s · %d s left" % [q.patient, int(objective.t)])
 
@@ -1284,6 +1451,7 @@ func drop_quest() -> void:
 		objective.node.queue_free()
 	objective = null
 	Game.s.quest = null
+	Game.save()
 	main.ui.toast("Job dropped.", "w")
 	Game.changed.emit()
 
@@ -1324,11 +1492,10 @@ func ensure_me() -> void:
 
 func start_surf() -> void:
 	ensure_ship()
-	var a = r.randf_range(-0.6, 0.6)
-	sp = Vector3(sin(a) * 1500.0, 650.0, half + cos(a) * 1500.0)
-	sbas = Space_bfwd((Vector3(0, 80, half) - sp).normalized())
-	sspeed = Game.stats().spd * 1.0
-	sthr = 0.5
+	sp = Vector3(0,1060,half+1550)
+	sbas = Space_bfwd((Vector3(0,85,half)-sp).normalized())
+	sspeed = clampf(main.space.speed,Game.stats().spd*0.7,Game.stats().spd*2.2)
+	sthr = maxf(0.45,main.space.thr)
 	ship.position = sp
 	Vox.orient(ship, sbas)
 	Vox.set_legs(ship, 0.0)
@@ -1342,12 +1509,12 @@ func start_on_pad(i:int) -> void:
 	ensure_ship()
 	home_i = i
 	pads[i].occ = false
-	sp = pads[i].pos + Vector3(0, ship.get_meta("h") * 0.0 + 1.6, 0)
+	sp = pads[i].pos + Vox.landing_offset(ship)
 	sbas = Basis(Vector3.UP, PI)
 	ship.position = sp
 	Vox.orient(ship, sbas)
 	Vox.park(ship)
-	Vox.set_thrust(ship, 0.0)
+	ship.get_meta("inner").rotation = Vector3.ZERO
 	spawn_car()
 
 ## Cheat: park one of every skimmer model in a row in front of you (for comparing them).
@@ -1391,6 +1558,7 @@ func spawn_car() -> void:
 	car_h = 1.2
 	car.position = car_p + Vector3(0, car_h, 0)
 	car.rotation.y = car_yaw
+	Vox.skim_thrust(car, 0, 0, 0)
 
 static func Space_bfwd(f:Vector3, up:Vector3 = Vector3.UP) -> Basis:
 	var z = f.normalized()
@@ -1452,15 +1620,20 @@ func start_dock_in() -> void:
 	home_i = 0
 	var pd: Dictionary = pads[0]
 	var mouth: Vector3 = dock_mouth if dock_mouth != null else pd.pos + Vector3(0, 8, 30)
-	sp = mouth + Vector3(0, 1.0, 170)
-	sbas = Basis(Vector3.UP, PI)
+	sp = main.space.pos + main.space.position
+	sbas = main.space.bas
 	ship.position = sp
-	Vox.orient(ship, sbas)
-	Vox.set_legs(ship, 0.0)
+	Vox.orient(ship,sbas)
+	Vox.set_legs(ship,0.0)
 	ship.visible = true
-	snap_cam = true
-	main.cam.global_position = sp + Vector3(10, 7, 34)
-	anim = {"k": "land", "t": 0.0, "dur": 7.5, "from": sp, "mid": pd.pos + Vector3(0, 7, 0), "to": pd.pos + Vector3(0, 1.6, 0), "b0": sbas}
+	snap_cam = false
+	var staging := mouth + Vector3(0,0,165)
+	var detour: bool = sp.z < mouth.z+80 and (absf(sp.x)>28 or sp.z < mouth.z)
+	if not detour and sp.z < staging.z and absf(sp.x)<26:
+		staging = sp.lerp(mouth,0.44)
+		staging.x = 0
+		staging.y = mouth.y
+	anim = {"k":"land","t":0.0,"dur":11.0 if detour else 7.8,"from":sp,"stage":staging,"detour":detour,"mid":pd.pos+Vector3(0,7,0),"to":pd.pos+Vox.landing_offset(ship),"b0":sbas}
 	main.set_mode("land")
 
 func take_off() -> void:
@@ -1474,54 +1647,69 @@ func take_off() -> void:
 	Sfx.play("thump")
 
 func try_land(auto:bool = false) -> void:
-	var pd = free_pad_near(sp)
+	var pd = pads[home_i] if auto and home_i >= 0 and home_i < pads.size() and not pads[home_i].occ else free_pad_near(sp)
 	if pd == null:
 		return
 	var hd = Vector2(sp.x - pd.pos.x, sp.z - pd.pos.z).length()
 	if not auto and (hd > 520.0 or sp.y > 480.0):
 		main.ui.toast("Fly closer to a landing pad (the glowing yellow rings south of town).", "w")
 		return
+	main.stop_orbit_view()
 	home_i = pd.i
 	var above: Vector3 = pd.pos + Vector3(0, 60, 0)
-	anim = {"k": "land", "t": 0.0, "dur": 7.0, "from": sp, "mid": above, "to": pd.pos + Vector3(0, 1.6, 0), "b0": sbas}
+	anim = {"k": "land", "t": 0.0, "dur": 7.0, "from": sp, "mid": above, "to": pd.pos + Vox.landing_offset(ship), "b0": sbas}
 	main.set_mode("land")
 	main.ui.toast("Autopilot: landing on pad %d" % (pd.i + 1), "g")
 
-func interact() -> void:
-	var best = null
-	var bd := 2.8
-	var kind := ""
-	for n in npcs:
-		if n.dead or n.kind in ["foe"]:
-			continue
-		var d: float = Vector2(n.pos.x - mp.x, n.pos.z - mp.z).length()
-		if d < bd:
-			bd = d
-			best = n
-			kind = "npc"
-	for d2 in doors:
-		var d: float = Vector2(d2.pos.x - mp.x, d2.pos.z - mp.z).length()
-		if d < bd + 0.6:
-			bd = d
-			best = d2
-			kind = "door"
-	if car != null and is_instance_valid(car) and Vector2(car_p.x - mp.x, car_p.z - mp.z).length() < 3.2:
-		best = car
-		kind = "car"
-	if ship != null and Vector2(sp.x - mp.x, sp.z - mp.z).length() < float(ship.get_meta("len")) * 0.6 + 6.0:
-		kind = "ship"
-	for pr in props_i:
-		if Vector2(pr.pos.x - mp.x, pr.pos.z - mp.z).length() < 1.9:
-			best = pr
-			kind = "prop"
+func within_use_range(p:Vector3, radius:float) -> bool:
+	return Vector2(p.x - mp.x, p.z - mp.z).length_squared() < radius * radius
+
+# Resolve both the HUD and the use button here, including overlapping pad targets.
+func foot_target() -> Array:
+	if is_instance_valid(car) and within_use_range(car_p, 3.2):
+		return ["car", car, "Ride the skimmer"]
+	if objective != null:
+		if objective.k == "relay" and within_use_range(objective.pos,2.6):
+			return ["relay",objective,"Tune relay"]
+		if objective.k in ["courier","patient"] and within_use_range(objective.npc.pos,3.0):
+			return ["npc",objective.npc,"Deliver to "+objective.npc.name]
+		if objective.k == "item" and within_use_range(objective.pos, 2.5):
+			return ["item", objective, "Pick it up"]
+		if objective.k == "door" and within_use_range(objective.pos, 3.0):
+			return ["objdoor", objective, "Shake them down" if Game.s.quest.t == "extort" else "Plant the device"]
+	if se.kind=="capital":
+		for door in doors:
+			if door.kind=="hub" and within_use_range(door.pos,3.2):
+				return ["door",door,"Speak at the altar · "+door.name]
 	for pd in pads:
-		if pd.has("term") and Vector2(pd.term.x - mp.x, pd.term.z - mp.z).length() < 2.6:
-			kind = "term"
-	if objective != null and objective.k == "item" and Vector2(objective.pos.x - mp.x, objective.pos.z - mp.z).length() < 2.5:
-		kind = "item"
-	if objective != null and objective.k == "door" and Vector2(objective.pos.x - mp.x, objective.pos.z - mp.z).length() < 3.0:
-		kind = "objdoor"
+		if pd.has("term") and within_use_range(pd.term, 2.6):
+			return ["term", pd, "Ship terminal (ships, upgrades, fuel, repairs)"]
+	for pr in props_i:
+		if within_use_range(pr.pos, 1.9):
+			return ["prop", pr, pr.txt]
+	if is_instance_valid(ship) and within_use_range(sp, float(ship.get_meta("len")) * 0.6 + 6.0):
+		return ["ship", ship, "Board your ship"]
+	var nearest := 2.8
+	var target := ["", null, ""]
+	for n in npcs:
+		if n.dead or n.kind == "foe":
+			continue
+		if within_use_range(n.pos, nearest):
+			nearest = Vector2(n.pos.x - mp.x, n.pos.z - mp.z).length()
+			target = ["npc", n, "Talk to " + n.name if n.kind in ["giver", "patient", "keeper"] else "Chat"]
+	nearest += 0.6
+	for door in doors:
+		if within_use_range(door.pos, nearest):
+			nearest = Vector2(door.pos.x - mp.x, door.pos.z - mp.z).length()
+			target = ["door", door, ("Shop · " if door.has("keeper") else "Enter ") + door.name]
+	return target
+
+func interact() -> void:
+	var target := foot_target()
+	var kind: String = target[0]
+	var best = target[1]
 	match kind:
+		"relay": relay_panel()
 		"item":
 			var q = Game.s.quest
 			objective.node.queue_free()
@@ -1546,7 +1734,8 @@ func interact() -> void:
 				return
 			q.state = "return"
 			Sfx.play("coin")
-			main.ui.toast("Got the %s! Return to the job giver." % q.item, "g")
+			main.ui.toast("Return to "+D.FAC[q.fac].cap if q.get("temple",false) else "Got the %s! Return to the job giver." % q.item, "g")
+			Game.save()
 			if q.t == "steal":
 				Game.crime("theft", 1)
 				alert_guards()
@@ -1610,14 +1799,47 @@ func use_prop(pr:Dictionary) -> void:
 			main.ui.toast("You sit down. Move to stand up.", "n")
 		"haggle":
 			var hk = "haggle_" + str(se.id)
-			if Game.s.get(hk, 0) != 0:
+			if Game.haggle_result(se) != 0:
 				main.ui.toast("The trader is wise to your tricks today.", "w")
 			elif randf() < 0.55:
-				Game.s[hk] = 1
+				Game.s[hk] = {"day": Game.haggle_day(), "result": 1}
 				main.ui.toast("You talked them down: 10% off at this market today.", "g")
 			else:
-				Game.s[hk] = -1
+				Game.s[hk] = {"day": Game.haggle_day(), "result": -1}
 				main.ui.toast("\"Nice try.\" No discount today.", "w")
+		"fitting":
+			main.ui.open_shop("tailor", se, pr.outfit)
+		"caf":
+			Game.s.focus = 100.0
+			main.ui.toast("Fresh caf · Focus restored", "g")
+		"manifest":
+			main.ui.open("manifest", "Cargo manifest", func():
+				main.ui.note("%s    %d / %d cargo slots" % [Game.ship().n, Game.cargo_used(), Game.stats().cargo])
+				for good in D.GOODS:
+					var count := int(Game.s.cargo.get(good.id, 0))
+					if count > 0:
+						main.ui.card(good.n, "%d units" % count, "", [])
+				if Game.cargo_used() == 0:
+					main.ui.note("The cargo racks are empty. Visit a market to load goods."))
+		"diagnostics":
+			var stats := Game.stats()
+			main.ui.toast("%s · Hull %d/%d · Fuel %d/%d · Cargo %d/%d" % [Game.ship().n, Game.s.hull, stats.hull, Game.s.fuel, stats.fuel, Game.cargo_used(), stats.cargo], "n")
+		"quote":
+			var good = D.good_by_id(pr.good)
+			var buy := Game.market_buy_price(se, good.id)
+			var sell := int(floor(Game.price(se, good.id) * 0.95))
+			main.ui.toast("%s · Buy %d cr · Sell %d cr · In hold %d" % [good.n, buy, sell, Game.s.cargo.get(good.id, 0)], "n")
+		"turntable":
+			var ids := D.SKIMS.keys()
+			pr.index = (pr.index + 1) % ids.size()
+			pr.model.queue_free()
+			var id: String = ids[pr.index]
+			pr.model = Vox.skim_model(id)
+			Vox.skim_thrust(pr.model, 0, 0, 0)
+			pr.pivot.add_child(pr.model)
+			var spec: Dictionary = D.SKIMS[id]
+			pr.label.text = spec.n.to_upper()
+			main.ui.toast("%s · %d km/h · %s" % [spec.n, int(spec.spd * 3.6), "Owned" if Game.s.skims.has(id) else D.cr(int(spec.p * Game.price_mul()))], "n")
 		"meditate":
 			Game.s.focus = 100.0
 			Game.s.hp = 100.0
@@ -1656,6 +1878,15 @@ func talk(n:Dictionary) -> void:
 		else:
 			main.ui.open_talk(n, self)
 	elif n.kind == "patient":
+		if objective == null or objective.get("npc") != n:
+			return
+		if q != null and q.get("temple",false):
+			q.state = "return"
+			objective = null
+			main.ui.toast("Delivered. Return to "+D.FAC[q.fac].cap,"g")
+			Game.save()
+			Game.changed.emit()
+			return
 		if q != null and q.t == "medicine" and q.state == "go":
 			if q.get("twist", "") == "ambush":
 				q.twist = ""
@@ -2278,6 +2509,8 @@ func player_hurt(n:float, from:Vector3, melee:bool = false) -> void:
 		main.die("You were knocked out.")
 
 # ------------------------------------------------------------------ car
+var boarding_tween: Tween
+
 func enter_car() -> void:
 	main.set_mode("car")
 	me.visible = true
@@ -2290,7 +2523,8 @@ func enter_car() -> void:
 	# hop up into the seat
 	me.position = from_local
 	me.rotation = Vector3.ZERO
-	var tw = me.create_tween()
+	boarding_tween = me.create_tween()
+	var tw := boarding_tween
 	tw.tween_property(me, "position", seat + Vector3(0, 0.6, 0), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(me, "position", seat, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	var pose = Anim.base()
@@ -2299,6 +2533,8 @@ func enter_car() -> void:
 	Sfx.play("door")
 
 func exit_car() -> void:
+	if boarding_tween and boarding_tween.is_valid():
+		boarding_tween.kill()
 	me.get_parent().remove_child(me)
 	root.add_child(me)
 	var side = Vector3(cos(car_yaw), 0, -sin(car_yaw))
@@ -2343,12 +2579,14 @@ func day_night() -> void:
 		var ph = fposmod(float(Game.s.time) / 480.0 + float(D.hs(se.id) % 1000) / 1000.0, 1.0)
 		k = clampf(sin(ph * TAU) * 1.6 + 0.9, 0.0, 1.0)
 	var sky: Color = D.col(pt.sky)
-	var night := Color(0.12, 0.15, 0.30)
+	var night := Color(0.085, 0.12, 0.26)
 	var dusk = maxf(0.0, 1.0 - absf(k - 0.45) / 0.35) * (1.0 if k < 1.0 else 0.0)
 	var c = night.lerp(sky, k).lerp(Color(1.0, 0.55, 0.3), dusk * 0.35)
-	main.sky_mat.sky_top_color = c.darkened(0.25)
-	main.sky_mat.sky_horizon_color = c.lightened(0.12)
-	main.env.fog_light_color = c
+	main.sky_mat.sky_top_color = c.darkened(0.36)
+	main.sky_mat.sky_horizon_color = c.lightened(0.16).lerp(Color(1, 0.62, 0.35), dusk * 0.48)
+	main.sky_mat.ground_horizon_color = main.sky_mat.sky_horizon_color
+	main.env.fog_light_color = main.sky_mat.sky_horizon_color
+	main.env.fog_density = 0.00048 if se.pt in ["ice", "jungle"] else 0.00031
 	# nights are moonlit blue, never pitch black (the pixel filters crush dark tones)
 	main.sun.light_energy = 0.4 + 0.75 * k
 	main.sun.light_color = Color(0.62, 0.72, 1.0).lerp(Color(1, 0.95, 0.88), k).lerp(Color(1, 0.7, 0.45), dusk * 0.6)
@@ -2426,6 +2664,7 @@ func update_foot(dt:float) -> void:
 		return
 	if grounded and float(Game.s.get("boots_fuel", 1.0)) < 1.0:
 		Game.s.boots_fuel = minf(1.0, float(Game.s.boots_fuel) + dt / 12.0)
+	var previous := Vector2(mp.x, mp.z)
 	var nx = mp.x + vel.x * dt
 	var nz = mp.z + vel.z * dt
 	if free_at(nx, mp.z, 0.35, mp.y) and ground_at(nx, mp.z) <= mp.y + 2.1 and not in_ship(nx, mp.z, mp.y):
@@ -2466,14 +2705,15 @@ func update_foot(dt:float) -> void:
 		me.rotation.z = 0
 	# animation
 	var parts: Array = me.get_meta("parts")
-	var moving = vel.length() > 0.3 and grounded
-	if moving:
-		walk_ph += dt * vel.length() * 1.7
-		step_acc += vel.length() * dt
-		if step_acc > 1.7:
-			step_acc = 0.0
+	var traveled := previous.distance_to(Vector2(mp.x, mp.z))
+	var hspd := traveled / maxf(dt, 0.0001)
+	if hspd > 0.3 and grounded:
+		var stride := lerpf(1.36, 1.92, smoothstep(4.0, 8.5, hspd))
+		walk_ph = fposmod(walk_ph + traveled * PI / stride, TAU)
+		step_acc += traveled
+		if step_acc >= stride:
+			step_acc -= stride
 			Sfx.play("step", 0.4)
-	var hspd = Vector2(vel.x, vel.z).length()
 	var pose = Anim.base()
 	if sitting:
 		Anim.seated(pose)
@@ -2481,9 +2721,18 @@ func update_foot(dt:float) -> void:
 		Anim.airborne(pose, vy)
 	else:
 		Anim.locomotion(pose, walk_ph, clampf(hspd / 3.0, 0.0, 1.0), clampf((hspd - 4.0) / 5.0, 0.0, 1.0), main.game_t)
+		var lean := clampf(angle_difference(me.rotation.y, face_yaw), -0.8, 0.8)
+		pose.tz -= lean * 0.17
+		pose.ny += lean * 0.38
 		if land_t > 0.0:
 			land_t -= dt
 			Anim.land(pose, land_t / 0.35)
+	if dodge_t > 0.0:
+		var tuck := sin(PI * clampf(dodge_t / 0.3, 0, 1))
+		pose.bob -= 0.19 * tuck
+		pose.tx += 0.38 * tuck
+		pose.kL += 0.48 * tuck
+		pose.kR += 0.48 * tuck
 	var rate := 14.0
 	if atk_t > 0.0:
 		var k2 = 1.0 - atk_t / 0.34
@@ -2555,32 +2804,8 @@ func update_foot_cam(dt:float) -> void:
 	main.cam.fov = lerpf(main.cam.fov, lerpf(70.0, zoom_fov, aim_cam), minf(1.0, dt * 6.0))
 
 func foot_prompts() -> void:
-	if car != null and is_instance_valid(car) and Vector2(car_p.x - mp.x, car_p.z - mp.z).length() < 3.2:
-		prompt_txt = "E / X: Ride the skimmer"
-		return
-	if ship != null and Vector2(sp.x - mp.x, sp.z - mp.z).length() < float(ship.get_meta("len")) * 0.6 + 6.0:
-		prompt_txt = "E / X: Board your ship"
-		return
-	for pr in props_i:
-		if Vector2(pr.pos.x - mp.x, pr.pos.z - mp.z).length() < 1.9:
-			prompt_txt = "E / X: " + pr.txt
-			return
-	for pd in pads:
-		if pd.has("term") and Vector2(pd.term.x - mp.x, pd.term.z - mp.z).length() < 2.6:
-			prompt_txt = "E / X: Ship terminal (ships, upgrades, fuel, repairs)"
-			return
-	for d in doors:
-		if Vector2(d.pos.x - mp.x, d.pos.z - mp.z).length() < 3.4:
-			prompt_txt = ("E / X: Shop · " + d.name) if d.has("keeper") else ("E / X: Enter " + d.name)
-			return
-	for n in npcs:
-		if n.dead or n.kind == "foe":
-			continue
-		if Vector2(n.pos.x - mp.x, n.pos.z - mp.z).length() < 2.8:
-			prompt_txt = ("E / X: Talk to " + n.name) if n.kind in ["giver", "patient"] else "E / X: Chat"
-			return
-	if objective != null and objective.k in ["item", "door"] and Vector2(objective.pos.x - mp.x, objective.pos.z - mp.z).length() < 3.0:
-		prompt_txt = "E / X: " + ("Pick it up" if objective.k == "item" else ("Shake them down" if Game.s.quest.t == "extort" else "Plant the device"))
+	var target := foot_target()
+	prompt_txt = "E / X: " + target[2] if target[0] != "" else ""
 
 # ------------------------------------------------------------------ NPC update
 func update_npcs(dt:float) -> void:
@@ -2668,7 +2893,7 @@ func update_npcs(dt:float) -> void:
 		node.rotation.y = n.yaw
 		# animate
 		var run = 1.0 if (n.hostile and not n.ranged and moving) else 0.0
-		n.ph += dt * (lerpf(6.5, 10.0, run) if moving else 0.0)
+		n.ph += dt * (lerpf(5.9, 10.8, run) * (0.91 + 0.17 * sin(float(n.get("seed", 0)))) if moving else 0.0)
 		var pose = Anim.base()
 		Anim.locomotion(pose, n.ph, 1.0 if moving else 0.0, run, main.game_t, float(n.get("seed", 0.0)))
 		if n.wind > 0.0:
@@ -2683,10 +2908,13 @@ func update_npcs(dt:float) -> void:
 			pose.kL = 0.4
 		elif n.kind in ["giver", "patient", "captive", "keeper", "patron"] and dme < 6.0 and not moving:
 			# talkative: gesture while the player is near
-			pose.sL = -0.6 + sin(main.game_t * 2.3 + n.ph) * 0.25
-			pose.eL = -1.1
-			pose.zL = 0.2
-			pose.ny = 0.0
+			var beat: float = main.game_t * 2.4 + float(n.ph)
+			var gesture := smoothstep(-0.4, 0.4, sin(beat * 0.37))
+			pose.sL -= gesture * (0.58 + sin(beat) * 0.22)
+			pose.eL -= gesture * 0.94
+			pose.zL += gesture * 0.19
+			pose.ny = clampf(angle_difference(n.yaw, atan2(to_me.x, to_me.z)), -0.55, 0.55)
+			pose.nx = sin(beat * 1.6) * 0.095 * gesture
 		Anim.apply(node, pose, dt, 12.0)
 		# blink
 		n.blink -= dt
@@ -2882,6 +3110,13 @@ func update_car(dt:float) -> void:
 	mp = car_p
 	Sfx.set_engine(0.15 + 0.2 * minf(absf(spd), 40.0) / 40.0, 0.9 + minf(absf(spd), 40.0) / 60.0)
 	Sfx.set_boost(car_boost * 0.6)
+	var rider := Anim.base()
+	Anim.seated(rider)
+	rider.tx += 0.13 * car_boost - car_pitch
+	rider.tz = steer * 0.11
+	rider.ny = steer * 0.23
+	rider.bob = -car_hv * 0.022
+	Anim.apply(me, rider, dt, 11)
 	# chase cam
 	var sens: float = Game.cfg.get("sens", 1.0)
 	cam_yaw = lerp_angle(cam_yaw, car_yaw + PI, minf(1.0, dt * 3.0))
@@ -2896,10 +3131,10 @@ func update_car(dt:float) -> void:
 
 # ------------------------------------------------------------------ ship on the surface
 func update_pad(dt:float) -> void:
-	orbit_a += dt * 0.12
+	orbit_a += dt * 0.095
 	var len: float = ship.get_meta("len")
-	var orad = (len * 2.2 + 10) if not is_interior() else minf(len * 1.3 + 6.0, 20.0)
-	var cp = sp + Vector3(cos(orbit_a) * orad, (len * 0.8 + 5) if not is_interior() else 6.0, sin(orbit_a) * orad)
+	var orad = (len * 1.63 + 8) if not is_interior() else minf(len * 1.3 + 6.0, 20.0)
+	var cp = sp + Vector3(cos(orbit_a) * orad, (len * 0.46 + 4 + sin(orbit_a * 2.0) * 1.8) if not is_interior() else 6.0, sin(orbit_a) * orad)
 	main.cam.global_position = cp if snap_cam else main.cam.global_position.lerp(cp, minf(1.0, dt * 3.0))
 	snap_cam = false
 	main.cam.look_at(sp + Vector3(0, 2, 0), Vector3.UP)
@@ -2920,11 +3155,11 @@ func update_anim(dt:float) -> void:
 		if k >= 1.0 and not anim.get("done", false):
 			anim.done = true
 			var pl_x = int(se.pl)
-			var cbx = func(): main.leave_to_space(pl_x)
-			main.transition(cbx, Color(0.6, 0.8, 1.0))
+			main.leave_to_space(pl_x)
+			return
 	elif anim.k == "lift":
 		sp = anim.from.lerp(anim.to, e)
-		Vox.set_legs(ship, 1.0 - k * 1.5)
+		Vox.set_legs(ship, 1.0 - smoothstep(0.08, 0.66, k))
 		Vox.set_thrust(ship, 0.6)
 		if anim.has("yaw0"):
 			sbas = Basis(Vector3.UP, lerp_angle(float(anim.yaw0), float(anim.yaw1), e))
@@ -2933,7 +3168,7 @@ func update_anim(dt:float) -> void:
 			anim = {"k": "exit", "t": 0.0, "dur": 3.4, "from": sp, "to": mouth2 + Vector3(0, 1.0, 220)}
 			Sfx.play("thump")
 		elif k >= 1.0:
-			sbas = Basis(Vector3.UP, ship.rotation.y)
+			sbas = Basis(Vector3.UP, PI)
 			sspeed = 20.0
 			sthr = 0.4
 			if car != null and is_instance_valid(car):
@@ -2942,16 +3177,32 @@ func update_anim(dt:float) -> void:
 			main.set_mode("surf")
 			main.ui.toast("Climb above the clouds (or fly past the horizon) to reach space.", "g")
 	else:
-		if k < 0.5:
+		var hull: Node3D = ship.get_meta("inner")
+		hull.rotation.z = lerpf(hull.rotation.z, 0, smoothstep(0, 0.5, k))
+		if anim.has("stage") and k < 0.68:
+			var align_end := 0.41 if anim.detour else 0.29
+			var blend := smoothstep(0.0,align_end,k)
+			sbas = Basis(anim.b0).slerp(Basis(Vector3.UP,PI),blend)
+			if k < align_end:
+				if anim.detour:
+					var high: float = -135 if anim.from.y < 0 else 145
+					var a: Vector3 = anim.from
+					var b: Vector3 = anim.stage
+					sp = a.bezier_interpolate(Vector3(a.x,high*2,a.z),Vector3(b.x,high*2,b.z),b,blend)
+				else:
+					sp = anim.from.lerp(anim.stage,blend)
+			else:
+				sp = anim.stage.lerp(anim.mid,smoothstep(align_end,0.68,k))
+		elif k < 0.5:
 			var e2 = smoothstep(0.0, 0.5, k)
 			sp = anim.from.lerp(anim.mid, e2)
 			var tb := Basis(Vector3.UP, PI)
 			sbas = Basis(Quaternion(anim.b0).slerp(Quaternion(tb), e2))
 		else:
-			var e3 = smoothstep(0.5, 1.0, k)
+			var e3 = smoothstep(0.68 if anim.has("stage") else 0.5, 1.0, k)
 			sp = anim.mid.lerp(anim.to, e3)
 			sbas = Basis(Vector3.UP, PI)
-			Vox.set_legs(ship, clampf((k - 0.6) * 3.0, 0.0, 1.0))
+			Vox.set_legs(ship, smoothstep(0.55, 0.92, k))
 		Vox.set_thrust(ship, 0.5)
 		if k >= 1.0:
 			start_on_pad(home_i)
@@ -2971,9 +3222,13 @@ func update_anim(dt:float) -> void:
 			cp = sp + Vector3(8, 5, len * 1.6 + 12.0)
 		if dock_mouth != null and cp.z < float(dock_mouth.z) - 1.0:
 			cp.y = minf(cp.y, 19.0)
-		cp.x = clampf(cp.x, -30.0, 30.0)
+		if sp.z < 115 and absf(sp.x)<30:
+			cp.x = clampf(cp.x, -30.0, 30.0)
 	main.cam.global_position = main.cam.global_position.lerp(cp, minf(1.0, dt * 3.0))
-	main.cam.look_at(sp, Vector3.UP)
+	var view: Vector3 = (sp-main.cam.global_position).normalized()
+	if view.length_squared()>0.9:
+		var next := Basis.looking_at(view,Vector3.UP if absf(view.y)<0.98 else Vector3.RIGHT)
+		main.cam.global_basis = main.cam.global_basis.slerp(next,1.0-exp(-dt*12)).orthonormalized()
 	prompt_txt = "Enter / A: skip"
 
 func update_surf(dt:float) -> void:
@@ -3008,13 +3263,15 @@ func update_surf(dt:float) -> void:
 	sbas = Basis(Quaternion(sbas).slerp(Quaternion(lvl), minf(1.0, dt * 0.6)))
 	sspeed = move_toward(sspeed, maxf(sthr, 0.6 if boosting else 0.0) * maxs * (3.0 if boosting else 1.0), maxs * dt * (2.5 if boosting else 1.0))
 	sp += sbas.z * sspeed * dt
-	var floor_h = maxf(float(hgt(sp.x, sp.z)), maxf(terr_at(sp.x, sp.z), sea_y)) + 6.0
+	var floor_h = maxf(float(air_height(sp.x, sp.z)), maxf(terr_at(sp.x, sp.z), sea_y)) + 6.0
 	if sp.y < floor_h:
 		sp.y = floor_h
 		if sbas.z.y < 0.0:
 			sbas = Space_bfwd(Vector3(sbas.z.x, 0.05, sbas.z.z))
 	ship.position = sp
 	Vox.orient(ship, sbas)
+	var hull: Node3D = ship.get_meta("inner")
+	hull.rotation.z = lerpf(hull.rotation.z, -yaw * 0.25, 1.0 - exp(-dt * 5.0))
 	Vox.set_thrust(ship, clampf(sspeed / maxs, 0.0, 1.6))
 	Sfx.set_engine(0.18 + 0.2 * clampf(sspeed / maxs, 0, 1.0), 0.7 + 0.4 * clampf(sspeed / maxs, 0, 1.0))
 	Sfx.set_boost(1.0 if boosting else 0.0)
@@ -3024,20 +3281,13 @@ func update_surf(dt:float) -> void:
 		scam_off = coff
 	scam_off = scam_off.lerp(coff, minf(1.0, dt * 6.0))
 	main.cam.global_position = sp + scam_off
-	main.cam.look_at(sp + sbas.z * 30.0, Vector3.UP)
+	var view_dir: Vector3 = (sp+sbas.z*30.0-main.cam.global_position).normalized()
+	var target_view := Basis.looking_at(view_dir,Vector3.UP if absf(view_dir.y)<0.99 else sbas.y)
+	main.cam.global_basis = main.cam.global_basis.slerp(target_view,1.0-exp(-dt*9.0)).orthonormalized()
 	main.cam.fov = lerpf(main.cam.fov, 70.0 + (20.0 if boosting else 0.0), minf(1.0, dt * 3.0))
-	# leave for space
-	var out = Vector2(sp.x, sp.z - half).length() > 3200.0
-	if sp.y > 900.0 or out:
-		var pl_i = int(se.pl)
-		var cb = func(): main.leave_to_space(pl_i)
-		main.transition(cb, Color(1, 1, 1))
-		sp.y = 850.0
+	main.fly_band()
+	if main.mode != "surf":
 		return
-	if sp.y > 700.0:
-		main.ui.clouds((sp.y - 700.0) / 200.0)
-	else:
-		main.ui.clouds(0.0)
 	var pd = free_pad_near(sp)
 	if pd != null and Vector2(sp.x - pd.pos.x, sp.z - pd.pos.z).length() < 520.0 and sp.y < 480.0:
 		prompt_txt = "E / Y: Land on pad %d" % (pd.i + 1)

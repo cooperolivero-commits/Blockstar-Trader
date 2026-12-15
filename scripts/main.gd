@@ -32,7 +32,12 @@ const PADB = {"a": JOY_BUTTON_A, "b": JOY_BUTTON_B, "x": JOY_BUTTON_X, "y": JOY_
 	"back": JOY_BUTTON_BACK, "start": JOY_BUTTON_START, "up": JOY_BUTTON_DPAD_UP, "down": JOY_BUTTON_DPAD_DOWN, "left": JOY_BUTTON_DPAD_LEFT,
 	"right": JOY_BUTTON_DPAD_RIGHT, "l3": JOY_BUTTON_LEFT_STICK, "r3": JOY_BUTTON_RIGHT_STICK}
 
+func _notification(what:int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		Sfx.quit_game()
+
 func _ready() -> void:
+	get_tree().auto_accept_quit = false
 	Game.main = self
 	Vox.mats()
 	make_retro()
@@ -146,6 +151,7 @@ void fragment() {
 """
 var retro_rect: ColorRect
 var retro_mat: ShaderMaterial
+var pixel_grid: ColorRect
 
 func make_retro() -> void:
 	var cl := CanvasLayer.new()
@@ -159,7 +165,30 @@ func make_retro() -> void:
 	retro_mat = ShaderMaterial.new()
 	retro_mat.shader = sh
 	retro_rect.material = retro_mat
-	cl.add_child(retro_rect)
+	pixel_grid = ColorRect.new()
+	pixel_grid.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pixel_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var grid_mat := ShaderMaterial.new()
+	grid_mat.shader = Shader.new()
+	grid_mat.shader.code = """
+shader_type canvas_item;
+uniform sampler2D img : hint_screen_texture, filter_nearest;
+uniform float px = 2.0;
+void fragment(){
+	vec2 step_uv = SCREEN_PIXEL_SIZE * px;
+	COLOR = textureLod(img, (floor(SCREEN_UV/step_uv)+0.5)*step_uv,0.0);
+}
+"""
+	pixel_grid.material = grid_mat
+	cl.add_child(pixel_grid)
+	# Sample the composed UI on a finer grid so one-pixel strokes survive.
+	var composite := CanvasLayer.new()
+	composite.layer = 15
+	add_child(composite)
+	var copy := BackBufferCopy.new()
+	copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	composite.add_child(copy)
+	composite.add_child(retro_rect)
 	get_viewport().size_changed.connect(update_retro)
 
 func update_retro() -> void:
@@ -167,12 +196,14 @@ func update_retro() -> void:
 		return
 	var lvl = clampi(int(Game.cfg.get("retro", 1)), 0, RETRO_NAMES.size() - 1)
 	retro_rect.visible = lvl > 0
+	pixel_grid.visible = lvl > 0
 	if lvl == 0:
 		return
 	var h = get_viewport().get_visible_rect().size.y
 	# pixel height per style (in "virtual rows" of screen), colour levels, scanline strength
 	var rows: float = [0.0, 480.0, 270.0, 360.0, 300.0, 240.0, 320.0][lvl]
-	retro_mat.set_shader_parameter("px", maxf(2.0, roundf(h / rows)))
+	pixel_grid.material.set_shader_parameter("px", maxf(2.0, roundf(h / rows)))
+	retro_mat.set_shader_parameter("px", maxf(1.0, floorf(h / 720.0)))
 	retro_mat.set_shader_parameter("levels", [0.0, 28.0, 14.0, 24.0, 10.0, 4.0, 16.0][lvl])
 	retro_mat.set_shader_parameter("scan", [0.0, 0.08, 0.14, 0.22, 0.2, 0.06, 0.08][lvl])
 	retro_mat.set_shader_parameter("mode", lvl)
@@ -226,17 +257,199 @@ func transition(cb:Callable, color:Color = Color(0, 0, 0)) -> void:
 	fade_dir = 1
 	ui.fade.color = Color(color.r, color.g, color.b, ui.fade.color.a)
 
+# The orbital view and ground view use separate distance scales. Both cameras
+# follow the same ship-relative transform through the atmosphere.
+var orbital_view: SubViewport
+var orbital_cam: Camera3D
+var atmosphere: TextureRect
+var flight_frame := Transform3D.IDENTITY
+var in_band := false
+var inbound := false
+var entry_radius := 0.0
+
+func init_orbit_view() -> void:
+	orbital_view = SubViewport.new()
+	orbital_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(orbital_view)
+	orbital_cam = Camera3D.new()
+	orbital_cam.cull_mask = 2
+	orbital_cam.far = cam.far
+	orbital_cam.near = cam.near
+	orbital_cam.environment = env.duplicate()
+	orbital_cam.environment.background_mode = Environment.BG_COLOR
+	orbital_cam.environment.background_color = Color(0.008,0.01,0.02)
+	orbital_cam.environment.fog_enabled = false
+	orbital_cam.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	orbital_cam.environment.ambient_light_color = Color(0.3,0.33,0.42)
+	orbital_cam.environment.ambient_light_energy = 0.45
+	orbital_view.add_child(orbital_cam)
+	var layer := CanvasLayer.new()
+	layer.layer = 1
+	add_child(layer)
+	atmosphere = TextureRect.new()
+	atmosphere.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	atmosphere.set_anchors_preset(Control.PRESET_FULL_RECT)
+	atmosphere.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	atmosphere.texture = orbital_view.get_texture()
+	layer.add_child(atmosphere)
+
+func stop_orbit_view() -> void:
+	if not in_band:
+		return
+	atmosphere.hide()
+	orbital_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	cam.set_cull_mask_value(2,true)
+	space.visible = false
+	space.dust.visible = true
+	in_band = false
+
+func begin_band(arriving:bool) -> void:
+	if orbital_view == null:
+		init_orbit_view()
+	if space.ship.get_meta("sid") != Game.s.ship:
+		space.refresh_ship_model()
+	for item in space.find_children("*","GeometryInstance3D",true,false):
+		item.layers = 2
+	cam.set_cull_mask_value(2,false)
+	space.visible = true
+	space.ship.visible = true
+	space.dust.visible = false
+	in_band = true
+	inbound = arriving
+	if arriving:
+		entry_radius = space.pos.distance_to(space.planets[int(cur_st.pl)].pos)
+		var rot: Basis = (space.bas * surf.sbas.inverse()).orthonormalized()
+		flight_frame = Transform3D(rot,space.pos-rot*surf.sp)
+		cam.global_transform = flight_frame.affine_inverse()*cam.global_transform
+		surf.scam_off = cam.global_position-surf.sp
+	else:
+		var p: Dictionary = space.planets[int(cur_st.pl)]
+		var normal: Vector3 = space.city_axis(cur_st.id)
+		var rot := Basis(Quaternion(Vector3.UP,normal))
+		var anchor: Vector3 = p.pos + normal*(p.R*1.21+5.0)
+		flight_frame = Transform3D(rot,anchor-rot*Vector3(surf.sp.x, surf.sp.y, surf.sp.z))
+	atmosphere.show()
+	orbital_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+
+func fly_band(arriving:bool = false) -> void:
+	var lateral: float = Vector2(surf.sp.x,surf.sp.z-surf.half).length()
+	var progress: float = maxf((surf.sp.y-590.0)/470.0,(lateral-2580.0)/620.0)
+	if progress <= 0:
+		stop_orbit_view()
+		return
+	if not in_band:
+		begin_band(arriving)
+	orbital_view.size = Vector2i(get_viewport().get_visible_rect().size)
+	orbital_cam.global_transform = flight_frame*cam.global_transform
+	orbital_cam.fov = cam.fov
+	space.stars.global_position = orbital_cam.global_position
+	space.pos = flight_frame*surf.sp
+	var pl: Dictionary = space.planets[int(cur_st.pl)]
+	var offset: Vector3 = space.pos-pl.pos
+	if inbound:
+		# Project the flight path onto the planetary shell, including pitch changes.
+		# Map the remaining orbit distance continuously into the local approach.
+		# Move both cameras by the same amount so the ship stays fixed in frame.
+		var radius: float = lerpf(pl.R*1.174,entry_radius,clampf(progress,0.0,1.0))
+		var aim := offset.normalized()
+		var shift := aim*radius-offset
+		space.pos += shift
+		orbital_cam.position += shift
+	elif offset.length() < pl.R*1.205:
+		var correction: Vector3 = offset.normalized()*pl.R*1.205-offset
+		space.pos += correction
+		orbital_cam.position += correction
+	space.bas = (flight_frame.basis*surf.sbas).orthonormalized()
+	space.ship.position = space.pos
+	Vox.orient(space.ship,space.bas)
+	space.ship.get_meta("inner").rotation = surf.ship.get_meta("inner").rotation
+	Vox.set_thrust(space.ship,clampf(surf.sspeed/Game.stats().spd,0.0,1.6))
+	if inbound:
+		var orbital_weight := smoothstep(0.37,1.0,progress)
+		atmosphere.modulate.a = orbital_weight
+		# Haze softens the terrain at high altitude and clears as it comes into focus.
+		env.fog_density = (0.00048 if surf.se.pt in ["ice","jungle"] else 0.00031)+0.00065*orbital_weight
+	else:
+		atmosphere.modulate.a = smoothstep(0.0,1.0,progress)
+	if progress >= 1.0 and not arriving:
+		leave_to_space(int(cur_st.pl))
+
+func station_shift() -> Vector3:
+	return Vector3(0,8,66)-space.station.pos
+
+var streaming := false
+var transit_city := ""
+var transit_seconds := 0.0
+
+func update_transit(dt:float) -> void:
+	transit_seconds += dt
+	game_t += dt
+	var town: Dictionary = Game.st[transit_city]
+	# Approach the shell at diminishing speed while the terrain is assembled.
+	var travel: float = minf(120.0,space.speed)*exp(-transit_seconds*1.9)*dt
+	if town.kind == "station":
+		var delta: Vector3 = space.pos-space.station.pos
+		space.pos -= delta.normalized()*minf(travel,maxf(delta.length()-115,0))
+	else:
+		var p: Dictionary = space.planets[int(town.pl)]
+		var normal: Vector3 = (space.pos-p.pos).normalized()
+		var distance: float = space.pos.distance_to(p.pos)
+		# Bank into the local approach while the orbit camera is still live.
+		var down: Vector3 = -normal
+		var up: Vector3 = space.bas.y
+		if absf(up.dot(down))>0.96:
+			up = down.cross(space.bas.x).normalized()
+		var heading: Basis = space.bfwd(down,up)
+		space.bas = space.bas.slerp(heading,1.0-exp(-dt*2.7)).orthonormalized()
+		Vox.orient(space.ship,space.bas)
+		var tangent: Vector3 = space.fwd().slide(normal)
+		var forward_speed: float = maxf(space.speed,Game.stats().spd*0.85)
+		var room: float = maxf(0.01,distance-p.R*1.184)
+		var advance := minf(forward_speed,room*0.61)*dt
+		space.pos = p.pos+(normal*distance+tangent*advance).normalized()*(distance-advance)
+		space.speed = move_toward(space.speed,Game.stats().spd*1.4,dt*Game.stats().spd)
+		Vox.set_thrust(space.ship,clampf(space.speed/Game.stats().spd,0.65,1.6))
+	space.ship.position = space.pos
+	space.update_camera(dt,false)
+	space.update_dust(dt)
+	space.update_sky()
+	ui.prompt("Approach · "+town.name)
+	ui.tick(dt)
+	mouse = Vector2.ZERO
+
 func enter_settlement(se:Dictionary, how:String) -> void:
+	stop_orbit_view()
+	space.position = Vector3.ZERO
+	space.dust.visible = true
+	streaming = how in ["surf","dock"] and mode == "space"
+	transit_city = se.id
+	transit_seconds = 0.0
+	surf.visible = false
+	await surf.build(se)
+	streaming = false
 	cur_st = se
 	Game.s.docked = se.id
 	space.visible = false
 	surf.visible = true
-	surf.build(se)
+	if not surf.is_interior():
+		set_surface_env(D.col(surf.pt.sky),D.col(surf.pt.g))
+		sun.rotation_degrees = Vector3(-55,35,0)
 	if how == "surf":
 		surf.start_surf()
 		set_mode("surf")
-	elif how == "dock" and surf.is_interior():
-		surf.start_dock_in()
+		fly_band(true)
+	elif se.kind == "station" and space.station != null:
+		space.position = station_shift()
+		space.ship.visible = false
+		space.dust.visible = false
+		space.visible = true
+		space.stars.global_position = Vector3.ZERO
+		if how == "dock":
+			cam.global_position += space.position
+			surf.start_dock_in()
+		else:
+			surf.start_on_pad(surf.home_pad())
+			set_mode("pad")
 	else:
 		surf.start_on_pad(surf.home_pad())
 		set_mode("pad")
@@ -266,15 +479,46 @@ func arrive_checks(se:Dictionary) -> void:
 			Game.finish_quest(true)
 
 func leave_to_space(pl_i:int) -> void:
-	var was = cur_st
+	var live: bool = in_band or (cur_st != null and cur_st.kind == "station" and space.station != null and mode == "lift")
+	if live:
+		if in_band:
+			cam.global_transform = orbital_cam.global_transform
+			space.speed = surf.sspeed
+			space.thr = surf.sthr
+			stop_orbit_view()
+		else:
+			cam.global_position -= space.position
+			space.pos = surf.sp-space.position
+			space.bas = surf.sbas
+			space.speed = 145.0
+			space.thr = 0.4
+		space.cam_p = cam.global_position
+		space.cam_off = space.cam_p-space.pos
+		space.cam_q = cam.global_basis.get_rotation_quaternion()
+		space.ship.position = space.pos
+		Vox.orient(space.ship,space.bas)
+		space.descending = false
+		space.nav_city = ""
+		space.auto = false
+		space.cruise = 1.0
+		space.boost_k = 0.0
+		space.land_pl = -1
+		space.near_station = false
+		space.shield = Game.stats().shield
+		set_space_env()
+		Sfx.music("space")
+	elif cur_st != null and cur_st.kind == "station":
+		space.exit_station(cur_st)
+	else:
+		space.exit_planet(pl_i)
+	space.position = Vector3.ZERO
+	space.visible = true
+	space.dust.visible = true
+	space.ship.visible = true
+	space.update_sky()
 	cur_st = null
 	surf.clear()
 	surf.visible = false
-	space.visible = true
-	if was != null and was.kind == "station":
-		space.exit_station(was)
-	else:
-		space.exit_planet(pl_i)
 	set_mode("space")
 	Game.save()
 
@@ -325,6 +569,9 @@ func respawn() -> void:
 # ------------------------------------------------------------------ loop
 func _process(dt:float) -> void:
 	dt = minf(dt, 0.05)
+	if streaming:
+		update_transit(dt)
+		return
 	poll_pad()
 	# fades
 	if fade_dir != 0:
@@ -365,7 +612,7 @@ func _process(dt:float) -> void:
 			autosave_t = 45.0
 			Game.save()
 		music_pick(dt)
-		if not ui.capturing() and block_t <= 0.0:
+		if not streaming and not ui.capturing() and block_t <= 0.0:
 			gameplay_pad()
 	elif mode == "title":
 		space.title_update(dt)
@@ -421,6 +668,9 @@ func zone_faction() -> String:
 var use_pad := false
 
 func _input(e:InputEvent) -> void:
+	if streaming:
+		get_viewport().set_input_as_handled()
+		return
 	if e is InputEventJoypadButton and e.pressed:
 		use_pad = true
 	elif e is InputEventJoypadMotion and absf(e.axis_value) > 0.5:
@@ -429,6 +679,7 @@ func _input(e:InputEvent) -> void:
 		use_pad = false
 
 func _unhandled_input(e:InputEvent) -> void:
+	if streaming: return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		mouse += e.relative
 		return
@@ -593,6 +844,8 @@ func set_space_env() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.008, 0.01, 0.02)
 	env.fog_enabled = false
+	sun.light_energy = 1.25
+	sun.light_color = Color(1, 0.96, 0.89)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.3, 0.33, 0.42)
 	env.ambient_light_energy = 0.45

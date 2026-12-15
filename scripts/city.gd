@@ -51,8 +51,9 @@ func build(sf_, acc_, em_) -> void:
 	paint_roads()
 	make_pads()
 	landmark()
-	place_shops()
-	fill_lots()
+	if sf.slice_due(): await sf.next_slice()
+	await place_shops()
+	await fill_lots()
 	street_lamps()
 
 func pick_style() -> void:
@@ -70,9 +71,9 @@ func pick_style() -> void:
 		accent = 0xffc94a
 		win_cols = [0xfff0b0, 0xffe08a]
 	elif kind == "capital" and hub == "umbral":
-		layout = "organic"
+		layout = "radial"
 		theme = "spire"
-		plaza_r = 40.0
+		plaza_r = 52.0
 		wall_cols = [0x2a2430, 0x1e1a24, 0x352c3a, 0x241c26]
 		accent = 0x6a1a24
 		win_cols = [0xff3a3a, 0xff6a2a, 0xc02040]
@@ -101,7 +102,7 @@ func add_seg(a:Vector2, b:Vector2, w:float) -> void:
 		segs.append({"a": a, "b": b, "w": w})
 
 func make_roads() -> void:
-	var main_w = 14.0 if se.kind != "village" else 8.0
+	var main_w = 16.0 if se.kind != "village" else 8.0
 	var side_w = 10.0 if se.kind != "village" else 6.0
 	match layout:
 		"grid":
@@ -127,10 +128,15 @@ func make_roads() -> void:
 				var s2 = 1.0 if r.randf() < 0.5 else -1.0
 				add_seg(Vector2(-half * 0.95 * s2, -half * 0.95), Vector2(half * 0.6 * s2, half * 0.6), side_w)
 		"radial":
-			var rings = [half * 0.36, half * 0.68, half * 0.97]
+			# Keep ring block depths buildable and leave gaps for the spoke junctions.
+			var rings = [half * 0.37, half * 0.66, half * 0.96]
+			if se.kind == "capital" and se.hub == "umbral":
+				rings[0] = maxf(55.0, rings[0])
+			if se.kind == "core":
+				rings = [half * 0.29, half * 0.52, half * 0.75, half * 0.97]
 			if se.kind == "village":
 				rings = [half * 0.6, half * 0.95]
-			var nseg := 18
+			var nseg := 16
 			for rr in rings:
 				var rad: float = rr
 				for k in nseg:
@@ -152,6 +158,16 @@ func make_roads() -> void:
 				var p2 = winding(Vector2(0, zc), Vector2(side * half, zc + r.randf_range(-half * 0.3, half * 0.3)), 6, half * 0.1)
 				for i in p2.size() - 1:
 					add_seg(p2[i], p2[i + 1], side_w)
+			if se.kind != "village":
+				# Loop roads tie both ends of the high street into the outskirts.
+				for side in [-1.0, 1.0]:
+					var outer := Vector2(side * half * 0.76, 0)
+					var north := Vector2(side * half * 0.48, -half * 0.69)
+					var south := Vector2(side * half * 0.52, half * 0.63)
+					add_seg(pts[1], north, side_w)
+					add_seg(north, outer, side_w)
+					add_seg(outer, south, side_w)
+					add_seg(south, pts[pts.size() - 2], side_w)
 			var base = segs.duplicate()
 			for k in (10 if se.kind != "village" else 6):
 				var s0: Dictionary = base[r.randi_range(0, base.size() - 1)]
@@ -162,6 +178,21 @@ func make_roads() -> void:
 				var p1 = p0 + dir * L
 				if p1.length() < half:
 					add_seg(p0, p1, side_w * 0.8)
+	# Paths to the concourse from both outer landing pads.
+	if se.kind != "village":
+		for side in [-1, 1]:
+			var gate := Vector2(pad_span() * side, half + 20)
+			var best := Vector2(0, half + 20)
+			var nearest := INF
+			for seg in segs:
+				var end := Geometry2D.get_closest_point_to_segment(gate, seg.a, seg.b)
+				if end.y > half - 5 or absf(end.x) < 10:
+					continue
+				if gate.distance_squared_to(end) < nearest:
+					nearest = gate.distance_squared_to(end)
+					best = end
+			if nearest < INF:
+				add_seg(gate, best, side_w)
 	# connector across the pads
 	add_seg(Vector2(-pad_span() - 14, half + 20), Vector2(pad_span() + 14, half + 20), main_w)
 
@@ -252,20 +283,35 @@ func paint_roads() -> void:
 		var w: float = s1.w
 		acc.xf = seg_xf(s1.a, s1.b, 0.0)
 		acc.use_xf = true
+		em.xf = acc.xf
+		em.use_xf = true
 		var y0 = 0.02 + (k % 7) * 0.003
 		Vox.box(acc, Vector3(-L / 2 - w / 2, 0.0, -w / 2 - 3.0), Vector3(L + w, y0 + 0.1, w + 6.0), walk_c)
 		Vox.box(acc, Vector3(-L / 2 - w / 2, 0.0, -w / 2), Vector3(L + w, y0 + 0.12, w), road_c)
 		if se.kind != "village":
+			var lane := 0x83dbe7 if w >= 14 else 0xffb557
+			if L > w + 4.0:
+				for side in [-1, 1]:
+					var z: float = side * (w / 2 - 0.42)
+					Vox.box(acc, Vector3(-(L - w) / 2, 0.165, z), Vector3(L - w, 0.02, 0.19), 0xc4c2ad)
+					var u := -L / 2 + w / 2
+					while u < L / 2 - w / 2 - 2:
+						Vox.box(em, Vector3(u, 0.18, z), Vector3(1.4, 0.035, 0.21), lane)
+						u += 12
+			if L > w * 2.0 and w > 10:
+				for j in 9:
+					Vox.box(acc, Vector3(-L / 2 + w * 0.57, 0.17, (j - 4.3) * w / 10), Vector3(2.2, 0.02, w * 0.058), 0xc3cbd3)
 			var t = -L / 2 + 2.0
 			while t < L / 2 - 4.0:
 				Vox.box(acc, Vector3(t, 0.0, -0.15), Vector3(3.0, y0 + 0.13, 0.3), line_c)
 				t += 7.0
 		k += 1
 		raster_seg(s1.a, s1.b, w / 2 + 3.0)
-	acc.use_xf = false
+	end_local()
 	# plaza paving
 	disc(acc, Vector3.ZERO, plaza_r, 0.16, D.shade(wall_cols[0], 0.9))
-	raster_disc(Vector2.ZERO, plaza_r)
+	if se.kind != "capital" or se.hub != "umbral":
+		raster_disc(Vector2.ZERO, plaza_r)
 
 func raster_seg(a:Vector2, b:Vector2, rad:float) -> void:
 	var x0 = int(floor(minf(a.x, b.x) - rad))
@@ -295,7 +341,7 @@ func is_road(x:int, z:int) -> bool:
 	var gz: int = z + sf.goff
 	if gx < 0 or gx >= sf.gw or gz < 0 or gz >= sf.gw:
 		return true
-	return sf.roadm[gx + gz * sf.gw] != 0 or sf.grid[gx + gz * sf.gw] != 0
+	return sf.roadm[gx + gz * sf.gw] != 0 or sf.grid[gx + gz * sf.gw] != 0 or sf.roofs[gx + gz * sf.gw] != 0
 
 ## Voxel disc (stacked rows), used for plazas, drums, domes and tanks.
 func disc(a, c:Vector3, rad:float, h:float, col:int) -> void:
@@ -321,6 +367,15 @@ func make_pads() -> void:
 		for kk in 8:
 			var a = kk * TAU / 8.0
 			Vox.box(em, Vector3(px + cos(a) * 11.5 - 0.4, 0.5, pz + sin(a) * 11.5 - 0.4), Vector3(0.8, 0.25, 0.8), 0xffc23a)
+		# Corner markings and a segmented approach path.
+		for sx in [-1, 1]:
+			for sz in [-1, 1]:
+				var xx: float = px + sx * 10.6
+				var zz: float = pz + sz * 10.6
+				Vox.box(acc, Vector3(xx - 1.3, 0.552, zz - 0.17), Vector3(2.6, 0.018, 0.34), 0xf8b84d)
+				Vox.box(acc, Vector3(xx + sx * 1.13 - 0.17, 0.552, zz - 1.3 - sz * 1.13), Vector3(0.34, 0.02, 2.6), 0xf8b84d)
+			for j in 6:
+				Vox.box(em, Vector3(px + sx * 1.6, 0.2, pz - 25 + j * 1.8), Vector3(0.16, 0.035, 1.0), 0x8cd7ff)
 		# pad terminal: ships, upgrades, fuel and repair are all sold here
 		Vox.box(acc, Vector3(px + 12.2, 0.5, pz - 13.2), Vector3(1.4, 1.6, 0.8), 0x2a2f38)
 		Vox.box(em, Vector3(px + 12.3, 1.5, pz - 13.3), Vector3(1.2, 0.5, 0.1), 0x6ff0ff)
@@ -345,6 +400,31 @@ func add_road_stub(a:Vector2, b:Vector2) -> void:
 	raster_seg(a, b, 5.0)
 
 # ------------------------------------------------------------------ lots
+# Construction reserves the whole parcel, even where the player can walk
+# through doors, beneath balconies or between the legs of a stilt house.
+var parcels: Array[Dictionary] = []
+
+func reserve_parcel(c:Vector2, ang:float, w:float, d:float) -> bool:
+	var u := Vector2.from_angle(ang)
+	var v := u.orthogonal()
+	var x := u*(w*0.5+0.7)
+	var z := v*(d*0.5+0.7)
+	var radius := (x+z).length()
+	for lot in parcels:
+		var delta: Vector2 = c-lot.c
+		if delta.length() > radius+lot.radius:
+			continue
+		var separate := false
+		for axis in [u,v,lot.u,lot.v]:
+			var limit := absf(x.dot(axis))+absf(z.dot(axis))+absf(lot.x.dot(axis))+absf(lot.z.dot(axis))
+			if absf(delta.dot(axis)) >= limit:
+				separate = true
+				break
+		if not separate:
+			return false
+	parcels.append({"c":c,"x":x,"z":z,"u":u,"v":v,"radius":radius})
+	return true
+
 ## Find a free lot of size w x d beside a street. Returns {} if none fits.
 func find_lot(w:float, d:float, near_center:bool, tries:int = 40) -> Dictionary:
 	var pool = subs.duplicate()
@@ -363,7 +443,7 @@ func find_lot(w:float, d:float, near_center:bool, tries:int = 40) -> Dictionary:
 		var setback: float = s1.w / 2.0 + 3.6 + d / 2.0
 		var c: Vector2 = s1.a + dir * t + nrm * side * setback
 		var ang = atan2(dir.y, dir.x)
-		if fits(c, ang, w, d):
+		if fits(c, ang, w, d) and reserve_parcel(c,ang,w,d):
 			# the building's front (local -z) faces the street
 			return {"c": c, "ang": ang, "flip": side < 0.0, "w": w, "d": d}
 	return {}
@@ -401,20 +481,26 @@ func fits(c:Vector2, ang:float, w:float, d:float) -> bool:
 	return true
 
 ## Mark a rotated rectangle in the collision grid.
-func mark_rot(c:Vector2, ang:float, w:float, d:float, h:float) -> void:
-	var ca = cos(ang)
-	var sa = sin(ang)
-	var x = -w / 2.0
-	while x <= w / 2.0:
-		var z = -d / 2.0
-		while z <= d / 2.0:
-			var p = c + Vector2(x * ca - z * sa, x * sa + z * ca)
-			var gx: int = int(floor(p.x)) + sf.goff
-			var gz: int = int(floor(p.y)) + sf.goff
+func mark_rot(c:Vector2, ang:float, w:float, d:float, h:float, elevated:bool = false) -> void:
+	# Test cell centres in the building frame. Keep narrow diagonal walls continuous.
+	var u := Vector2.from_angle(ang)
+	var v := u.orthogonal()
+	var hw := maxf(w * 0.5, 0.56)
+	var hd := maxf(d * 0.5, 0.56)
+	var span := u.abs() * hw + v.abs() * hd
+	var top := clampi(ceili(h), 1, 255)
+	for z in range(floori(c.y - span.y), ceili(c.y + span.y)):
+		for x in range(floori(c.x - span.x), ceili(c.x + span.x)):
+			var delta := Vector2(x + 0.5, z + 0.5) - c
+			if absf(delta.dot(u)) > hw or absf(delta.dot(v)) > hd:
+				continue
+			var gx: int = x + sf.goff
+			var gz: int = z + sf.goff
 			if gx >= 0 and gx < sf.gw and gz >= 0 and gz < sf.gw:
-				sf.grid[gx + gz * sf.gw] = maxi(sf.grid[gx + gz * sf.gw], clampi(int(ceil(h)), 1, 255))
-			z += 0.5
-		x += 0.5
+				var idx: int = gx + gz * sf.gw
+				sf.roofs[idx] = maxi(sf.roofs[idx], top)
+				if not elevated:
+					sf.grid[idx] = maxi(sf.grid[idx], top)
 
 ## Mark a rectangle given in a lot's local frame.
 func mark_local(lot:Dictionary, b:Basis, x0:float, z0:float, w:float, d:float, h:float) -> void:
@@ -455,6 +541,7 @@ func fill_lots() -> void:
 	var placed := 0
 	var fails := 0
 	while placed < target and fails < 260:
+		if sf.slice_due(): await sf.next_slice()
 		var st: String
 		var w: float
 		var d: float
@@ -472,13 +559,23 @@ func fill_lots() -> void:
 		if lot.is_empty():
 			fails += 1
 			continue
+		# Low port district, mixed midtown, distinctive skyline clusters to the north.
+		if theme != "village":
+			if lot.c.y > half * 0.52:
+				st = "works" if se.pt in ["lava", "barren"] else ("arcade" if placed % 3 == 0 else "hab")
+			elif lot.c.y < -half * 0.23 and theme in ["spire", "deco"] and placed % 3 == 0:
+				st = "spire"
+			elif lot.c.x < -half * 0.4 and placed % 3 == 1:
+				st = "dome"
+			elif lot.c.x > half * 0.38 and placed % 4 == 0:
+				st = "zig"
 		build_style(st, lot)
 		placed += 1
 	# parks in the gaps of garden and village towns
 	if theme in ["garden", "village"]:
 		for k in 30:
 			var p := Vector2(r.randf_range(-half, half), r.randf_range(-half, half * 0.9))
-			if p.length() < half and not is_road(int(p.x), int(p.y)) and p.length() > plaza_r:
+			if p.length() < half and not is_road(int(p.x), int(p.y)) and p.length() > plaza_r and sf.hgt(p.x, p.y) == 0 and sf.ceil_at(p.x, p.y) == 0:
 				sf.tree_at(Vector3(p.x, 0, p.y))
 
 func village_style() -> String:
@@ -503,8 +600,10 @@ func build_style(st:String, lot:Dictionary) -> void:
 	var d: float = lot.d
 	var hb: float = height_for(st)
 	var dc: float = lot.c.length() / maxf(1.0, half)
-	var tall = lerpf(1.6, 0.6, clampf(dc, 0.0, 1.0)) * hb
+	var skyline: float = 0.5 + 0.5 * sin(lot.c.x * 0.043 + lot.c.y * 0.026)
+	var tall = lerpf(1.28, 0.55, clampf(dc, 0.0, 1.0)) * hb * (0.73 + skyline * 0.57)
 	var col = wall()
+	acc.record_solids = true
 	var hmax := 6.0
 	match st:
 		"tower":
@@ -533,8 +632,28 @@ func build_style(st:String, lot:Dictionary) -> void:
 			hmax = s_stilt(w, d, col)
 		"bunker":
 			hmax = s_bunker(w, d, col)
+	if st in ["spire", "slab", "tower", "works"]:
+		var strip: int = 0x71e8fa if lot.c.x > 0 else 0xffb95a
+		if se.hub != "":
+			strip = D.FAC[se.hub].col
+		var face := -d / 2
+		Vox.box(acc, Vector3(-w / 2, 0, face - 0.16), Vector3(w, 4.28, 0.2), 0x253042)
+		Vox.box(acc, Vector3(-w / 2, 3.9, face - 1.35), Vector3(w, 0.5, 1.42), D.shade(col, 0.76), true)
+		Vox.box(em, Vector3(-w / 2, 3.92, face - 1.41), Vector3(w, 0.12, 0.07), strip)
+		for wing in [-1, 1]:
+			for j in 3:
+				var bx: float = wing * (2.3 + (w / 2 - 2.6) * j / 3.0)
+				Vox.box(acc, Vector3(bx - 0.25, 0, face - 0.34), Vector3(0.5, 3.9, 0.25), col)
+				Vox.box(em, Vector3(bx - 0.1, 1, face - 0.38), Vector3(0.2, 1.62, 0.05), strip)
+		Vox.box(acc, Vector3(-1.7, 0, face - 0.22), Vector3(3.4, 3.25, 0.09), 0x48596d)
+		for j in 5:
+			Vox.box(acc, Vector3(-1.64, 0.58 + j * 0.5, face - 0.26), Vector3(3.28, 0.08, 0.05), 0x202936)
 	end_local()
-	mark_rot(lot.c, lot.ang, w, d, hmax)
+	acc.record_solids = false
+	for solid in acc.solids:
+		var center: Vector3 = b * solid.get_center()
+		mark_rot(lot.c + Vector2(center.x, center.z), atan2(b.x.z, b.x.x), solid.size.x, solid.size.z, minf(hmax + 8, solid.end.y), solid.position.y >= 2.45)
+	acc.solids.clear()
 
 # ------------------------------------------------------------------ building styles (local frame, front = -z)
 func windows(x0:float, z0:float, w:float, d:float, y0:float, h:float, dens:float = 0.62) -> void:
@@ -547,14 +666,15 @@ func windows(x0:float, z0:float, w:float, d:float, y0:float, h:float, dens:float
 			var span = w if horiz else d
 			var k := 1.0
 			while k < span - 1.6:
-				if D.ih(seed_i, int(y * 3), int(k * 5), side) < dens:
-					var ww := 1.3
+				if D.ih(seed_i, int(y * 3), int(k * 5), side) < dens * 0.85:
+					var ww := minf(span - k - 0.3, 2.2 if seed_i % 3 else 1.2)
+					wc = win_cols[(int(y / 7.2) + side + seed_i) % win_cols.size()]
 					match side:
 						0: Vox.box(em, Vector3(x0 + k, y, z0 - 0.06), Vector3(ww, 1.4, 0.06), wc)
 						1: Vox.box(em, Vector3(x0 + k, y, z0 + d), Vector3(ww, 1.4, 0.06), wc)
 						2: Vox.box(em, Vector3(x0 - 0.06, y, z0 + k), Vector3(0.06, 1.4, ww), wc)
 						3: Vox.box(em, Vector3(x0 + w, y, z0 + k), Vector3(0.06, 1.4, ww), wc)
-				k += 2.4
+				k += 3.2
 		y += 3.6
 
 func beacon(x:float, y:float, z:float, c:int = 0xff4040) -> void:
@@ -780,7 +900,33 @@ func landmark() -> void:
 	elif kind == "capital" and se.hub == "lumen":
 		# the Lumen Citadel: white terraces, a golden dome and a pillar of light
 		var fc: int = D.FAC.lumen.col
-		for st in 5:
+		# Open nave facing the southern landing pads.
+		for section in [Rect2(-15,-21,30,2),Rect2(-15,-19,2,28),Rect2(13,-19,2,28),Rect2(-13,7,10,2),Rect2(3,7,10,2),Rect2(-3,-16,6,2)]:
+			var ht := 1.15 if section.position.y == -16 else 6.0
+			Vox.box(acc, Vector3(section.position.x,0,section.position.y),Vector3(section.size.x,ht,section.size.y),0xeee9da)
+			mark_rot(section.get_center(),0,section.size.x,section.size.y,ht)
+		Vox.box(acc,Vector3(-15,5.7,-21),Vector3(30,0.3,30),0xc4d3db,true)
+		Vox.box(acc,Vector3(-2.7,0.17,-14),Vector3(5.4,0.06,23),0x255779)
+		for side in [-1,1]:
+			Vox.box(em,Vector3(side*2.6,0.24,-14),Vector3(0.12,0.07,40),fc)
+			for z in [-15,-8,-1,6]:
+				var x: float = side*8
+				Vox.box(acc,Vector3(x-0.8,0,z-0.8),Vector3(1.6,5.7,1.6),0xebdfbd)
+				mark_rot(Vector2(x,z),0,1.6,1.6,6)
+				for y in [0.2,4.95]:
+					Vox.box(acc,Vector3(x-1,y,z-1),Vector3(2,0.55,2),0xd39d46)
+				Vox.box(em,Vector3(x-0.18,0.8,z+0.81),Vector3(0.36,4.1,0.1),fc)
+			for j in 5:
+				Vox.box(em,Vector3(side*12.95-0.08,1,-17+j*5),Vector3(0.16,3.5,2),0x8bcbff)
+		for j in 12:
+			var a := j*TAU/12.0
+			Vox.box(em,Vector3(cos(a)*1.8-0.31,3+sin(a)*1.8,-18.9),Vector3(0.62,0.62,0.2),0xffca57)
+		for k in 6:
+			Vox.box(acc,Vector3(-15,0.2+k*0.84,8.99),Vector3(12,0.16,0.22),0xe6b150)
+			Vox.box(acc,Vector3(3,0.2+k*0.84,8.99),Vector3(12,0.16,0.22),0xe6b150)
+		set_ceil_local({"c":Vector2.ZERO},Basis.IDENTITY,-15,-21,30,30,5)
+		mark_rot(Vector2(0,-6),0,30,30,6,true)
+		for st in range(2,5):
 			var s2 = 30.0 - st * 5.0
 			Vox.box(acc, Vector3(-s2 / 2, st * 3.0, -s2 / 2 - 6), Vector3(s2, 3.0, s2), D.shade(0xf2eee4, 1.0 - st * 0.03))
 			Vox.box(em, Vector3(-s2 / 2 - 0.05, st * 3.0 + 2.5, -s2 / 2 - 6.05), Vector3(s2 + 0.1, 0.25, s2 + 0.1), fc)
@@ -791,30 +937,106 @@ func landmark() -> void:
 			y += 1.0
 			rr *= 0.82
 		Vox.box(em, Vector3(-0.8, y, -6.8), Vector3(1.6, 60, 1.6), 0xfff0a0)
-		mark_rot(Vector2(0, -6), 0.0, 30, 30, 22)
+		mark_rot(Vector2(0,-6),0,20,20,10,true)
+		mark_rot(Vector2(0,-6),0,12,12,23,true)
 		# reflecting pools and gardens
 		for s3 in [-1.0, 1.0]:
 			Vox.box(em, Vector3(s3 * 24 - 5, 0.17, 8), Vector3(10, 0.05, 20), 0x6fd0ff)
 		ring_trees(34.0, 12)
-		hub_door(Vector3(0, 0, 9.5), Vector3(0, 0, 1))
+		temple_altar(9.0,fc)
 	elif kind == "capital" and se.hub == "umbral":
 		# the Umbral Maw: a black jagged pyramid veined with red, spikes all round
-		for st in 7:
+		# Recessed nave with a six metre opening on the south axis.
+		for wall_part in [Rect2(-17,-23,34,3), Rect2(-17,-20,3,31), Rect2(14,-20,3,31), Rect2(-14,8,11,3), Rect2(3,8,11,3), Rect2(-4,-16,8,2)]:
+			var o: Vector2 = wall_part.position
+			var s: Vector2 = wall_part.size
+			var wh := 1.3 if o.y == -16 else 8.0
+			Vox.box(acc, Vector3(o.x,0,o.y), Vector3(s.x,wh,s.y), 0x382634)
+			mark_rot(wall_part.get_center(), 0, s.x, s.y, wh)
+		for side in [-1,1]:
+			for z in [-15,-7,1,9]:
+				var x: float = side * (3.9 if z == 9 else 8.0)
+				Vox.box(acc, Vector3(x-1,0,z-1), Vector3(2,8,2), 0x1e1725)
+				Vox.box(em, Vector3(x-0.18,0.2,z+1.01), Vector3(0.36,7,0.1), 0xff4258)
+				mark_rot(Vector2(x,z),0,2,2,8)
+			Vox.box(em,Vector3(side*2.65,0.19,-14),Vector3(0.15,0.06,48),0xf33a47)
+		Vox.box(acc,Vector3(-3,0.192,-14),Vector3(6,0.024,25),0x751935)
+		Vox.box(acc,Vector3(-17,7,-23),Vector3(34,1,34),0x221521,true)
+		Vox.box(em,Vector3(-3,6.8,10.6),Vector3(6,0.3,0.5),0xff7744)
+		for j in 5:
+			var breadth := 0.6 + (2 - absi(2-j)) * 0.9
+			Vox.box(em,Vector3(-breadth,1.8+j*0.82,-19.9),Vector3(2*breadth,0.66,0.3),0xff3851)
+		set_ceil_local({"c": Vector2.ZERO}, Basis.IDENTITY, -17,-23,34,34,7)
+		for st in range(2,7):
 			var s2 = 34.0 - st * 4.6
 			Vox.box(acc, Vector3(-s2 / 2 + r.randf_range(-0.6, 0.6), st * 4.0, -s2 / 2 - 6), Vector3(s2, 4.0, s2), D.shade(0x1a1418, 1.0 + st * 0.03))
 			Vox.box(em, Vector3(-s2 / 2 - 0.05, st * 4.0 + 1.2, -s2 / 2 - 6.05), Vector3(0.3, 2.0, s2 * 0.6), 0xff2a2a)
 		Vox.box(em, Vector3(-0.6, 28, -6.6), Vector3(1.2, 50, 1.2), 0xff2030)
-		mark_rot(Vector2(0, -6), 0.0, 34, 34, 30)
+		mark_rot(Vector2(0, -6), 0.0, 34, 34, 8, true)
+		for tier in range(2,7):
+			mark_rot(Vector2(0,-6),0,34-tier*4.6,34-tier*4.6,4*(tier+1),true)
 		for k in 14:
 			var a = k * TAU / 14.0
 			spike(Vector3(cos(a) * 36, 0, sin(a) * 36), r.randf_range(6, 16))
-		hub_door(Vector3(0, 0, 11.5), Vector3(0, 0, 1))
+		temple_altar(11.0,0xff4258)
 	else:
 		var f = Vox.mi(Vox.prop("fountain"))
 		f.position = Vector3(0, 0.15, 0)
 		sf.root.add_child(f)
 		mark_disc(Vector2.ZERO, 3.0, 2)
 		ring_trees(plaza_r - 6.0, 6 if kind != "village" else 4)
+
+func temple_altar(front:float, tint:int) -> void:
+	var altar := Vector3(0,0,-12.4)
+	var bright: bool = se.hub=="lumen"
+	var stone := 0xd7dbda if bright else 0x302233
+	var edge := 0xb57727 if bright else 0x6f1e33
+	var tile := 0x6a8394 if bright else 0x332b39
+	var top := 5.7 if bright else 7.0
+	# Inlaid paving, a band of suspended lights, and a recessed portal.
+	for i in range(-4,5):
+		for j in range(-6,3):
+			var x := i*2.8
+			var z := j*2.8
+			Vox.box(acc,Vector3(x-1.36,0.165,z-1.36),Vector3(2.72,0.025,2.72),D.shade(tile,0.95 if (i+j)%2 else 1.04))
+	for side in [-1,1]:
+		for j in 5:
+			var x: float = side*(4.2+j*2.36)
+			var h: float = (5.9 if bright else 7.8)-j*0.53
+			Vox.box(acc,Vector3(x-0.84,0,front),Vector3(1.68,h,0.68),stone)
+			Vox.box(acc,Vector3(x-0.93,h-0.38,front-0.03),Vector3(1.86,0.38,0.79),edge)
+			Vox.box(em,Vector3(x-0.15,0.65,front+0.69),Vector3(0.3,h-1.4,0.1),tint)
+			mark_rot(Vector2(x,front+0.34),0,1.68,0.68,h)
+		for j in 6:
+			var z := 5.0-j*4.1
+			Vox.box(acc,Vector3(side*4.5-0.7,top-0.35,z-0.7),Vector3(1.4,0.36,1.4),edge,true)
+			Vox.box(em,Vector3(side*4.5-0.48,top-0.48,z-0.48),Vector3(0.96,0.14,0.96),tint,true)
+		for j in 3:
+			var z := 2.0-j*5.0
+			var x: float = side*5.05
+			Vox.box(acc,Vector3(x-1.14,0.2,z-0.5),Vector3(2.28,0.55,1.0),stone)
+			Vox.box(acc,Vector3(x-1.18,0.75,z-0.52),Vector3(2.36,0.15,1.04),edge)
+			mark_rot(Vector2(x,z),0,2.28,1.0,1)
+	Vox.box(acc,Vector3(-6.5,top-1.65,front+0.8),Vector3(13,1.55,0.55),0x193044 if bright else 0x221421,true)
+	Vox.box(em,Vector3(-6.5,top-1.76,front+0.8),Vector3(13,0.12,0.57),tint,true)
+	sf.doors.append({"kind":"hub","pos":altar,"name":D.FAC[se.hub].cap,"front":Vector3(0,0,front+1)})
+	put_sign(Vector3(0,top-0.86,front+1.38),Vector3.BACK,D.FAC[se.hub].cap.to_upper(),tint)
+	for z in [-9,2]:
+		var light := OmniLight3D.new()
+		light.position = Vector3(0,4,z)
+		light.light_color = D.col(tint).lightened(0.56)
+		light.light_energy = 4.5
+		light.omni_range = 15
+		sf.root.add_child(light)
+	var seal := MeshInstance3D.new()
+	var gem := BoxMesh.new()
+	gem.size = Vector3.ONE*0.88
+	seal.mesh = gem
+	seal.material_override = Vox.glow(tint,1.7)
+	seal.position = Vector3(0,2.45,-15)
+	seal.rotation.z = PI/4
+	sf.root.add_child(seal)
+	seal.create_tween().set_loops().tween_property(seal,"rotation:y",TAU,6.0).as_relative()
 
 func spike(p:Vector3, h:float) -> void:
 	var y := 0.0
@@ -848,6 +1070,7 @@ const SHOP_ORDER = ["service", "market", "cantina", "armory", "tailor", "dealer"
 
 func place_shops() -> void:
 	for k in SHOP_ORDER:
+		if sf.slice_due(): await sf.next_slice()
 		if not se.shops.get(k, false):
 			continue
 		if k == "hub" and se.kind == "capital":
@@ -889,11 +1112,20 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	# interior lighting strips and back-wall glow panel
 	for k in 3:
 		Vox.box(em, Vector3(-w / 2 + 2 + k * (w - 4) / 2.0 - 1.0, h - 0.25, -1.0), Vector3(2.0, 0.1, 2.0), 0xfff2d0)
-	Vox.box(em, Vector3(-w / 2 + 3, 3.0, d / 2 - t - 0.06), Vector3(w - 6, 1.0, 0.06), c)
+	# Framed storefronts are visible from both the street and the pad approach.
+	for side in [-1, 1]:
+		var sx: float = side * (w / 2 - 1.25)
+		Vox.box(acc, Vector3(sx - 0.61, 0, -d / 2 - 0.41), Vector3(1.22, h, 0.44), 0x202d40)
+		Vox.box(em, Vector3(sx - 0.19, 0.5, -d / 2 - 0.45), Vector3(0.38, h - 1.0, 0.05), c)
+		for j in 3:
+			Vox.box(acc, Vector3(side * (w / 2 - 3.42) - 1.17, 0.9 + j * 0.73, -d / 2 - 0.16), Vector3(2.34, 0.54, 0.18), 0x233651)
+	Vox.box(acc, Vector3(-w * 0.37, 4.15, -d / 2 - 0.55), Vector3(w * 0.74, 1.85, 0.6), 0x182338, true)
+	Vox.box(em, Vector3(-w * 0.37, 5.95, -d / 2 - 0.59), Vector3(w * 0.74, 0.1, 0.1), c)
 	# the counter across the back, shopkeeper behind it
 	var cz = d / 2 - 4.2
 	Vox.box(acc, Vector3(-4, 0, cz), Vector3(8, 1.1, 1.2), D.shade(accent, 0.8))
 	Vox.box(acc, Vector3(-4.1, 1.1, cz - 0.1), Vector3(8.2, 0.12, 1.4), D.shade(col, 1.2))
+	shop_fitout(kind, w, d, h, cz)
 	shop_decor(kind, w, d, h, c)
 	end_local()
 	# collision: walls (not the doorway), counter; ceiling map for the camera
@@ -913,16 +1145,14 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	var fwd: Vector3 = b * Vector3(0, 0, -1)
 	sf.doors.append({"kind": kind, "pos": counter_front, "name": sf.shop_name(kind), "front": front, "keeper": keeper, "face": fwd})
 	sf.shop_rooms.append({"kind": kind, "c": lot.c, "basis": b, "w": w, "d": d, "keeper": keeper, "face": fwd, "to_w": to_w, "h": h})
-	put_sign(front + Vector3(0, 4.6, 0) - fwd * 0.4, fwd, sf.shop_name(kind).to_upper(), c)
+	put_sign(front + Vector3(0, 5.06, 0) - fwd * 1.31, fwd, sf.shop_name(kind).to_upper(), c)
 	# things to use inside
 	var props = {"cantina": [[Vector3(w / 2 - 1.5, 0, d / 2 - 4.4), "jukebox", "Play the jukebox"], [Vector3(-2.5, 0, cz - 1.0), "drink", "Order a drink (5 cr)"],
 			[Vector3(-w / 2 + 4, 0, -d / 2 + 5.4), "seat", "Sit down"], [Vector3(w / 2 - 4, 0, -d / 2 + 5.4), "seat", "Sit down"]],
-		"market": [[Vector3(-w / 2 + 2.6, 0, -d / 2 + 4.5), "haggle", "Haggle with the stall owner"]],
+		"market": [[Vector3(-2.6, 0, cz - 1.85), "haggle", "Haggle with the stall owner"]],
 		"armory": [[Vector3(w / 2 - 2.4, 0, -d / 2 + 6), "rack", "Browse the weapon rack"]],
-		"tailor": [[Vector3(-w / 2 + 3, 0, -d / 2 + 5.4), "mirror", "Try things on"]],
 		"bounty": [[Vector3(-w / 2 + 1.8, 0, -d / 2 + 4), "board", "Read the bounty board"]],
 		"sage": [[Vector3(0, 0, -1.0), "meditate", "Meditate with the sage"]],
-		"dealer": [[Vector3(0, 0, -4.4), "turntable", "Look at the showroom skimmer"]],
 		"hub": [[Vector3(0, 0, -1.0), "meditate", "Meditate in the circle"]]}
 	for pr in props.get(kind, []):
 		sf.props_i.append({"pos": to_w.call(pr[0]), "id": pr[1], "txt": pr[2], "shop": kind if kind != "yard" else "ship"})
@@ -940,17 +1170,135 @@ func put_sign(p:Vector3, fwd:Vector3, txt:String, c:int) -> void:
 	lab.rotation.y = atan2(fwd.x, fwd.z)
 	sf.root.add_child(lab)
 
+# Both station and city shops use local +Z from entrance to counter.
+func shop_label(txt:String, at:Vector3, normal:Vector3, color:int, size:float) -> Label3D:
+	var lab := Label3D.new()
+	lab.font = Game.pixel_font(true)
+	lab.font_size = 80
+	lab.pixel_size = size / 80.0
+	lab.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	lab.text = txt
+	lab.outline_size = 8
+	lab.modulate = D.col(color)
+	var direction: Vector3 = acc.xf.basis * normal
+	lab.rotation.y = atan2(direction.x, direction.z)
+	lab.position = acc.xf * at
+	sf.root.add_child(lab)
+	return lab
+
+func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
+	var c: int = sf.shop_col(kind)
+	var back := d / 2 - 0.82
+	var lot := {"c": Vector2(acc.xf.origin.x, acc.xf.origin.z)}
+	var b: Basis = acc.xf.basis
+	var sign: String = sf.shop_name(kind).to_upper()
+	var panel := 0x222a3b
+	# Framed logo, ribbed back wall, suspended light rails and aisle inlay.
+	Vox.box(acc, Vector3(-5, 0.2, back), Vector3(10, h - 0.2, 0.18), panel)
+	for side in [-1, 1]:
+		for j in 4:
+			var x = side * (4.3 + j * 0.55)
+			Vox.box(acc, Vector3(x - 0.16, 0.2, back - 0.16), Vector3(0.32, h - 0.2, 0.28), 0x41495b)
+			Vox.box(em, Vector3(x - 0.06, 1.0 + j * 0.52, back - 0.19), Vector3(0.12, 4.8 - j * 1.04, 0.04), c)
+		var rail = side * (w / 2 - 3.2)
+		Vox.box(acc, Vector3(rail - 0.26, h - 0.55, -d / 2 + 1), Vector3(0.52, 0.55, d - 2), panel)
+		Vox.box(em, Vector3(rail - 0.1, h - 0.58, -d / 2 + 1.2), Vector3(0.2, 0.04, d - 2.4), c)
+		for j in 9:
+			Vox.box(em, Vector3(side * 1.42 - 0.04, 0.205, -d / 2 + 1.1 + j * 1.05), Vector3(0.08, 0.02, 0.68), c)
+	Vox.box(em, Vector3(-3.7, 3.1, back - 0.05), Vector3(7.4, 0.08, 0.05), c)
+	shop_label(sign, Vector3(0, 5.1 if kind == "dealer" else 4.15, back - 0.08), Vector3.FORWARD, c, minf(1.1, 9.6 / sign.length()))
+	Vox.box(acc, Vector3(-3, 0.2, cz - 0.08), Vector3(6, 0.86, 0.1), panel)
+	Vox.box(em, Vector3(-3, 0.9, cz - 0.12), Vector3(6, 0.08, 0.05), c)
+	for i in 3:
+		Vox.box(acc, Vector3(-0.72 + i * 0.52, 0.36, cz - 0.11), Vector3(0.38, 0.32, 0.04), c)
+	Vox.box(acc, Vector3(1.55, 1.1, cz + 0.2), Vector3(0.88, 0.72, 0.38), panel)
+	Vox.box(em, Vector3(1.64, 1.4, cz + 0.18), Vector3(0.7, 0.32, 0.03), c)
+	var lamp := OmniLight3D.new()
+	lamp.position = acc.xf * Vector3(0, 4.8, 0)
+	lamp.omni_range = 12.0
+	lamp.light_color = D.col(c).lightened(0.72)
+	lamp.light_energy = 3.5
+	lamp.distance_fade_enabled = true
+	lamp.distance_fade_begin = 25.0
+	sf.root.add_child(lamp)
+	if kind in ["market", "tailor", "service", "dealer"]:
+		for side in [-1, 1]:
+			var x: float = side * (w / 2 - 1.7)
+			for bay in 3:
+				var z := -4.5 + 3.25 * bay
+				mark_local(lot, b, x - 0.75, z - 1.35, 1.5, 2.7, 3.6)
+				Vox.box(acc, Vector3(x - 0.85, 0.0, z - 1.44), Vector3(1.7, 0.65, 2.88), panel)
+				Vox.box(acc, Vector3(x + side * 0.7 - 0.1, 0.65, z - 1.44), Vector3(0.2, 3.55, 2.88), panel)
+				Vox.box(acc, Vector3(x - 0.85, 3.6, z - 1.44), Vector3(1.7, 0.6, 2.88), panel)
+				Vox.box(em, Vector3(x - 0.85, 3.54, z - 1.44), Vector3(1.7, 0.06, 2.88), c)
+				var use_pos: Vector3 = acc.xf * Vector3(x - side * 2.35, 0, z)
+				var caption := ""
+				var idx := bay + (3 if side > 0 else 0)
+				match kind:
+					"market":
+						var good: Dictionary = D.GOODS[idx]
+						caption = good.n
+						for tier in 3:
+							var y := 0.65 + tier * 0.92
+							Vox.box(acc, Vector3(x - 0.85, y, z - 1.44), Vector3(1.7, 0.12, 2.88), 0x926646)
+							for j in 5:
+								var p := Vector3(x - 0.46, y + 0.12, z - 1.28 + j * 0.53)
+								match good.id:
+									"water":
+										Vox.box(acc, p, Vector3(0.68, 0.54, 0.36), good.c)
+										Vox.box(acc, p + Vector3(0.2, 0.54, 0.06), Vector3(0.28, 0.16, 0.24), 0xeffaff)
+									"metal", "tex":
+										for layer in 3:
+											Vox.box(acc, p + Vector3(0, 0.2 * layer, 0), Vector3(0.95, 0.17, 0.45), D.shade(good.c, 0.72 + 0.18 * layer))
+									_:
+										Vox.box(acc, p, Vector3(0.92, 0.48 + 0.1 * ((tier + j) % 3), 0.42), good.c)
+										Vox.box(acc, p + Vector3(-0.02, 0.19, 0.06), Vector3(0.96, 0.12, 0.3), 0xffefc0)
+										if good.id == "med":
+											Vox.box(acc, p + Vector3(-0.02, 0.07, 0.15), Vector3(0.96, 0.36, 0.12), 0xffefc0)
+						sf.props_i.append({"pos": use_pos, "id": "quote", "txt": "Check " + good.n.to_lower() + " prices", "good": good.id})
+					"tailor":
+						var outfit: String = Vox.OUTFITS.keys()[idx]
+						caption = Vox.OUTFITS[outfit].n
+						var model := Vox.hero({"b": outfit})
+						model.transform = acc.xf * Transform3D(Basis(Vector3.UP, -side * PI / 2), Vector3(x, 0.66, z))
+						sf.root.add_child(model)
+						sf.props_i.append({"pos": use_pos, "id": "fitting", "txt": "Try on " + caption, "outfit": outfit})
+					"dealer":
+						var id: String = D.SKIMS.keys()[idx]
+						caption = D.SKIMS[id].n
+						var mini_ride := Vox.skim_model(id)
+						mini_ride.transform = acc.xf * Transform3D(Basis(Vector3.UP, -side * 0.38).scaled(Vector3.ONE * 0.33), Vector3(x, 1.94, z))
+						Vox.skim_thrust(mini_ride, 0, 0, 0)
+						sf.root.add_child(mini_ride)
+						sf.props_i.append({"pos": use_pos, "id": "catalog", "txt": "Browse skimmers", "shop": "dealer"})
+					"service":
+						caption = ["Cells", "Motors", "Pumps"][bay]
+						if bay == 1:
+							sf.props_i.append({"pos": use_pos, "id": "diagnostics", "txt": "Run ship diagnostics"})
+						for j in 3:
+							var p := Vector3(x - 0.5, 0.65, z - 1.24 + j * 0.86)
+							var ht := 1.1 + 0.32 * ((idx + j) % 5)
+							Vox.box(acc, p, Vector3(1, ht, 0.72), 0x607488)
+							Vox.box(em, p + Vector3(-0.03, ht - 0.4, -0.03), Vector3(1.06, 0.16, 0.78), c)
+							Vox.box(acc, p + Vector3(0.23, ht, 0.12), Vector3(0.54, 0.26, 0.48), panel)
+				shop_label(caption.to_upper(), Vector3(x - side * 0.87, 3.9, z), Vector3.LEFT * side, 0xffefd6, minf(0.39, 4.1 / caption.length()))
+	if kind == "dealer":
+		var pivot := Node3D.new()
+		pivot.transform = acc.xf * Transform3D(Basis(Vector3.UP, 1.0), Vector3(0, 1.55, -1))
+		sf.root.add_child(pivot)
+		var model := Vox.skim_model("dart")
+		Vox.skim_thrust(model, 0, 0, 0)
+		pivot.add_child(model)
+		var spin := pivot.create_tween().set_loops()
+		spin.tween_property(pivot, "rotation:y", TAU, 18.0).as_relative()
+		var lab := shop_label("DART GT", Vector3(0, 0.53, -4.1), Vector3.FORWARD, c, 0.38)
+		sf.props_i.append({"pos": acc.xf * Vector3(0, 0, -4.9), "id": "turntable", "txt": "Show next skimmer", "pivot": pivot, "model": model, "index": D.SKIMS.keys().find("dart"), "label": lab})
+		mark_local(lot, b, -1.65, -2.65, 3.3, 3.3, 2)
+
 ## Shelves, racks and props that make each shop look like what it is.
 func shop_decor(kind:String, w:float, d:float, h:float, c:int) -> void:
 	var sx = w / 2 - 1.6
 	match kind:
-		"market":
-			for s2 in [-1.0, 1.0]:
-				for k in 3:
-					var z = -d / 2 + 3 + k * 3.2
-					Vox.box(acc, Vector3(s2 * sx - 0.6, 0, z), Vector3(1.2, 2.4, 2.4), 0x6a4a2a)
-					for g in 3:
-						Vox.box(acc, Vector3(s2 * sx - 0.5, 0.5 + g * 0.7, z + 0.2), Vector3(1.0, 0.45, 2.0), [0xd9a066, 0x7dd06a, 0xff9a5a, 0x9ee7ff][(k + g) % 4])
 		"armory":
 			for s2 in [-1.0, 1.0]:
 				Vox.box(acc, Vector3(s2 * sx - 0.3, 0, -d / 2 + 2), Vector3(0.6, 3.2, d - 8), 0x2a2f38)
@@ -959,11 +1307,6 @@ func shop_decor(kind:String, w:float, d:float, h:float, c:int) -> void:
 					Vox.box(em, Vector3(s2 * sx - 0.55, 1.15 + (k % 2) * 1.0, -d / 2 + 3 + k * 2.2), Vector3(0.1, 0.1, 0.4), 0xff5a5a)
 			# a target dummy for the test range
 			Vox.box(acc, Vector3(-0.4, 0, -d / 2 + 4), Vector3(0.8, 1.8, 0.8), 0xc9a06a)
-		"tailor":
-			for k in 4:
-				var x = -w / 2 + 3 + k * (w - 6) / 3.0
-				Vox.box(acc, Vector3(x - 0.1, 0, -d / 2 + 4), Vector3(0.2, 1.2, 0.2), 0x8a9099)
-				Vox.box(acc, Vector3(x - 0.5, 1.2, -d / 2 + 3.8), Vector3(1.0, 1.4, 0.6), [0xc58ae0, 0x3a7bd5, 0xe8e8e8, 0x2b2f3a][k])
 		"cantina":
 			for k in 4:
 				var x = -w / 2 + 4 + (k % 2) * (w - 8)
@@ -973,11 +1316,6 @@ func shop_decor(kind:String, w:float, d:float, h:float, c:int) -> void:
 			# the jukebox
 			Vox.box(acc, Vector3(w / 2 - 2.2, 0, d / 2 - 3.0), Vector3(1.4, 2.2, 1.0), 0x3a2a4a)
 			Vox.box(em, Vector3(w / 2 - 2.1, 0.8, d / 2 - 3.06), Vector3(1.2, 1.0, 0.06), 0xff5ad0)
-		"service":
-			Vox.box(acc, Vector3(-w / 2 + 1.2, 0, -d / 2 + 2), Vector3(1.4, 2.0, 1.4), 0x7dd06a)
-			Vox.box(acc, Vector3(w / 2 - 2.6, 0, -d / 2 + 2), Vector3(1.4, 2.0, 1.4), 0x7dd06a)
-			for k in 3:
-				Vox.box(acc, Vector3(-w / 2 + 1.2, 0, -d / 2 + 5 + k * 1.6), Vector3(1.0, 1.0, 1.0), 0xc9a06a)
 		"dealer":
 			# a skimmer on a turntable
 			disc(acc, Vector3(0, 0, -1.0), 3.0, 0.3, 0x3a3f48)
@@ -1013,7 +1351,12 @@ func street_lamps() -> void:
 		var t := 10.0
 		while t < L - 6.0:
 			var p: Vector2 = s1.a + dir * t + nrm * (s1.w / 2.0 + 2.2)
-			if not sf.hgt(p.x, p.y) > 0:
+			var entry := false
+			for door in sf.doors:
+				if p.distance_to(Vector2(door.front.x,door.front.z)) < 3.5:
+					entry = true
+					break
+			if not entry and sf.hgt(p.x, p.y) == 0 and sf.ceil_at(p.x, p.y) == 0:
 				tf.append(Transform3D(Basis.IDENTITY, Vector3(p.x, 0, p.y)))
 			t += 28.0
 	sf.multi(Vox.prop("lamp"), tf)

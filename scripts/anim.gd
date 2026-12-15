@@ -19,52 +19,66 @@ static func base() -> Dictionary:
 
 ## Walk / run / idle cycle. ph = phase (radians), run = 0 walk .. 1 sprint, v = 0 standing .. 1 moving
 static func locomotion(p:Dictionary, ph:float, v:float, run:float, t:float, seed_v:float = 0.0) -> void:
-	var A: float = lerpf(0.5, 0.85, run) * v
-	var s = sin(ph)
-	var c = cos(ph)
-	p.hR = -A * s
-	p.hL = A * s
-	# knees fold while the leg swings forward, stay soft while planted
-	var K: float = lerpf(0.75, 1.35, run) * v
-	p.kR = 0.08 + K * maxf(0.0, -c) * 0.9 + 0.12 * v
-	p.kL = 0.08 + K * maxf(0.0, c) * 0.9 + 0.12 * v
-	p.sR = A * 0.85 * s
-	p.sL = -A * 0.85 * s
-	var E: float = lerpf(0.25, 1.25, run)
-	p.eR = -0.15 - (E * v) - 0.3 * v * maxf(0.0, -s)
-	p.eL = -0.15 - (E * v) - 0.3 * v * maxf(0.0, s)
-	p.zR = 0.06
-	p.zL = 0.06
-	p.tx = 0.03 + 0.16 * run * v
-	p.ty = 0.12 * s * v
-	p.bob = absf(c) * (0.035 + 0.04 * run) * v
-	# idle life: breathing, weight shift, glancing around
-	var idle = 1.0 - v
-	p.tz = sin(t * 0.7 + seed_v) * 0.03 * idle
-	p.ny = sin(t * 0.45 + seed_v * 3.0) * 0.35 * idle + sin(t * 1.3 + seed_v) * 0.05 * idle
-	p.nx = sin(t * 0.33 + seed_v) * 0.08 * idle - 0.04 * run * v
-	p.sR += sin(t * 1.1 + seed_v) * 0.04 * idle
-	p.sL -= sin(t * 1.1 + seed_v) * 0.04 * idle
-	p.lift = sin(t * 2.0 + seed_v) * 0.006 * idle
+	# Contact, compression and toe-off span one half cycle per foot.
+	var wave := sin(ph)
+	var pass_phase := cos(ph)
+	var stride := lerpf(0.55, 0.89, run) * v
+	var reach := stride * (wave + 0.075 * sin(3.0 * ph))
+	var bend := lerpf(0.83, 1.34, run) * v
+	var right := pow(maxf(0.0, pass_phase), 1.6)
+	var left := pow(maxf(0.0, -pass_phase), 1.6)
+	var load_k := v * (0.5 - 0.5 * cos(2.0 * ph - 0.46))
+	p.hR = -reach - 0.38 * bend * right
+	p.hL = reach - 0.38 * bend * left
+	p.kR = 0.055 + 0.16 * load_k + bend * right
+	p.kL = 0.055 + 0.16 * load_k + bend * left
+	var arm := sin(ph - 0.23) * stride * 0.88
+	p.sR = arm
+	p.sL = -arm
+	var elbow := 0.12 + lerpf(0.32, 1.08, run) * v
+	p.eR = -elbow - maxf(0.0, -arm) * 0.37
+	p.eL = -elbow - maxf(0.0, arm) * 0.37
+	p.zR = 0.07 + 0.045 * v
+	p.zL = p.zR
+	var idle := 1.0 - v
+	var breath := sin(t * 2.06 + seed_v)
+	var shift := sin(t * 0.82 + seed_v)
+	p.tx = 0.025 + (0.055 + 0.17 * run) * v + 0.018 * breath * idle
+	p.ty = -0.16 * sin(ph - 0.28) * v + 0.04 * shift * idle
+	p.tz = 0.044 * pass_phase * v + shift * 0.033 * idle
+	p.bob = (0.021 * v - 0.066 * load_k) * (1.0 + run * 0.4)
+	p.ny = -p.ty * 0.7 + sin(t * 0.52 + seed_v * 3.0) * 0.32 * idle
+	p.nx = -p.tx * 0.64 + sin(t * 0.43 + seed_v) * 0.06 * idle
+	p.sR += 0.049 * shift * idle
+	p.sL -= 0.049 * shift * idle
+	p.lift = breath * 0.013 * idle
 
 ## Airborne: knees tucked, arms out for balance
 static func airborne(p:Dictionary, vy:float) -> void:
 	var up = clampf(vy / 8.0, -1.0, 1.0)
-	p.hR = -0.7 if up > 0.0 else -0.3
-	p.hL = 0.2 if up > 0.0 else -0.2
-	p.kR = 1.3 if up > 0.0 else 0.5
-	p.kL = 0.5 if up > 0.0 else 0.4
-	p.sR = -0.5
-	p.sL = -0.5
-	p.zR = 0.7
-	p.zL = 0.7
-	p.eR = -0.6
-	p.eL = -0.6
-	p.tx = 0.1
+	var rise := smoothstep(-0.7, 0.75, up)
+	var hang := 1.0 - absf(up)
+	p.hR = -0.18 - rise * 0.63 - 0.3 * hang
+	p.hL = -0.24 + rise * 0.52
+	p.kR = 0.24 + 1.02 * rise
+	p.kL = 0.29 + 0.52 * hang
+	p.sR = -0.7 + 0.87 * rise
+	p.sL = -0.18 - 0.94 * rise
+	p.zR = 0.35 + 0.64 * hang
+	p.zL = p.zR
+	p.eR = -0.48 - 0.43 * rise
+	p.eL = -0.54
+	p.tx = 0.14 * rise
+	p.nx = -0.14 * up
+	p.ty = 0.15 * rise
 	p.bob = 0.0
 
 ## Landing squash (k = 1 just landed .. 0 recovered)
 static func land(p:Dictionary, k:float) -> void:
+	k = smoothstep(0.0, 0.84, k)
+	p.nx -= 0.12 * k
+	p.sR += 0.26 * k
+	p.sL += 0.26 * k
 	p.hR -= 0.5 * k
 	p.hL -= 0.5 * k
 	p.kR += 1.0 * k
@@ -98,7 +112,9 @@ static func aim(p:Dictionary, pitch_up:float, two_hand:bool) -> void:
 
 ## Blade swing. k = 0..1 through the swing, side = +1 / -1 alternating, heavy = finisher
 static func swing(p:Dictionary, k:float, side:float, heavy:bool) -> void:
-	var wind = clampf(k / 0.3, 0.0, 1.0)
+	var wind = smoothstep(0.0, 0.3, k)
+	p.bob = -0.075 * sin(k * PI)
+	p.tz = 0.085 * side * sin(k * TAU)
 	var cut = clampf((k - 0.3) / 0.45, 0.0, 1.0)
 	cut = cut * cut * (3.0 - 2.0 * cut)
 	if heavy:
@@ -126,6 +142,8 @@ static func swing(p:Dictionary, k:float, side:float, heavy:bool) -> void:
 	p.eL = -0.7
 
 static func block(p:Dictionary) -> void:
+	p.nx = -0.11
+	p.tx = 0.12
 	p.sR = -1.25
 	p.eR = -1.15
 	p.zR = -0.55
@@ -143,9 +161,13 @@ static func parry(p:Dictionary, k:float) -> void:
 	p.zR = -0.3
 	p.wR = 1.2
 	p.ty = sin(k * PI) * 0.8
+	p.bob = -0.07 * sin(k * PI)
+	p.tz = 0.06 * sin(k * TAU)
 	p.tx = -0.1
 
 static func seated(p:Dictionary) -> void:
+	p.tx = 0.09
+	p.nx = -0.075
 	p.hR = -1.5
 	p.hL = -1.5
 	p.kR = 1.5
@@ -174,7 +196,7 @@ static func apply(g:Node3D, p:Dictionary, dt:float, rate:float = 14.0, snap:bool
 	if cur.is_empty():
 		cur = base()
 		g.set_meta("pose", cur)
-	var a = 1.0 if snap else minf(1.0, dt * rate)
+	var a = 1.0 if snap else 1.0 - exp(-dt * rate)
 	for k in KEYS:
 		cur[k] = lerpf(float(cur[k]), float(p.get(k, 0.0)), a)
 	parts[4].rotation.x = cur.hR
@@ -189,6 +211,7 @@ static func apply(g:Node3D, p:Dictionary, dt:float, rate:float = 14.0, snap:bool
 	joints[1].rotation.x = minf(0.0, cur.eL)
 	var torso: Node3D = parts[1]
 	torso.rotation = Vector3(cur.tx, cur.ty, cur.tz)
+	torso.position.x = -cur.tz * 0.44
 	torso.position.y = Vox.TORSO_Y + cur.bob + cur.lift
 	# keep the hips over the feet when the body dips
 	parts[4].position.y = Vox.HIP_Y + cur.bob * 0.6

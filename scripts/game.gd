@@ -361,10 +361,57 @@ func price(se:Dictionary, gid:String) -> int:
 	var j = 0.88 + D.ih(D.hs(se.id), D.hs(gid) % 997, int(s.get("time", 0.0) / 600.0), 3) * 0.24
 	return maxi(1, int(round(g.b * m * j)))
 
+# One negotiation per settlement and 480-second world day.
+func haggle_day() -> int:
+	return int(float(s.get("time", 0.0)) / 480.0)
+
+func haggle_result(se:Dictionary) -> int:
+	var deal = s.get("haggle_" + str(se.id), null)
+	if deal is Dictionary and int(deal.day) == haggle_day():
+		return int(deal.result)
+	return 0
+
+func market_buy_price(se:Dictionary, gid:String) -> int:
+	var price_now := int(ceil(price(se, gid) * 1.05 * price_mul()))
+	return int(ceil(price_now * 0.9)) if haggle_result(se) > 0 else price_now
+
 func price_mul() -> float:
 	if cheat("free"):
 		return 0.0
 	return 1.0 if s.karma > -30 else 1.25
+
+func temple_powers(fid:String, tier:int) -> Array:
+	var names := []
+	for pw in D.POWERS.values():
+		if pw.fac in [fid,"any"] and int(pw.r)==tier:
+			names.append(pw.n)
+	return names
+
+# A fixed order gives each temple a path to promotion alongside random faction jobs.
+func temple_task(se:Dictionary) -> Dictionary:
+	var good: bool = se.hub == "lumen"
+	var member: bool = s.fac == se.hub
+	var step := clampi(int(s.facjobs),0,8) if member else -1
+	var orders := ["medicine","fetch","relay","courier","relay","fetch","medicine","courier","relay"] if good else ["fetch","relay","courier","relay","fetch","courier","fetch","relay","relay"]
+	var kind: String = orders[step] if member else "relay"
+	var titles := ["Mercy run","The missing lens","First light","A warning at dusk","The broken link","The lost compass","Cold night","Last dispatch","The nine rays"] if good else ["The black prism","Silent echoes","A sealed decree","Broken oath","The lost cipher","The summons","The obsidian key","Nightfall","Total eclipse"]
+	var title: String = titles[step] if member else ("Light the path" if good else "Silence the bells")
+	var count := 1+int((step+1)/3.0) if member else 3
+	var q := {"t":kind,"temple":true,"title":title,"good":good,"st":se.id,"sys":se.sys,"state":"go","n":0,"fac":se.hub,"karma":(4 if member else 30)*(1 if good else -1),"reward":300+100*(step+1),"count":count,"step":step}
+	var rng = D.rng(int(se.seed)+step*213)
+	match kind:
+		"relay":
+			q.obj = ("Restore the signal" if good else "Invert the signal")+" · 1/"+str(count)
+			q.text = "Bring the beacon network back online. Match the pulse count at each relay." if good else "Drown out the watch bells. Set each relay to the opposite frequency."
+		"fetch":
+			q.item = ("sun lens" if step==1 else "star compass") if good else ["black prism","lost cipher","obsidian key"][clampi(step/3,0,2)]
+			q.obj = "Recover the "+q.item
+			q.text = "Find the "+q.item+" in the city and bring it back to the altar."
+		"medicine","courier":
+			q.patient = D.who(rng)
+			q.obj = ("Bring medicine to " if kind=="medicine" else "Reach ")+q.patient
+			q.text = q.obj+(". The healer is waiting." if kind=="medicine" else " with the sealed message within two minutes.")
+	return q
 
 func rank_i() -> int:
 	return mini(3, int(s.get("facjobs", 0)) / 3)
@@ -457,6 +504,7 @@ func check_faction_fit() -> void:
 	if (f == "lumen" and k < -15) or (f == "umbral" and k > 15):
 		s.fac = ""
 		s.facjobs = 0
+		if s.has("order_progress"): s.order_progress.erase(f)
 		s.expelled = f
 		toast.emit("The %s have cast you out. Your karma no longer fits their creed." % D.FAC[f].n, "b")
 		if main != null:
@@ -609,6 +657,8 @@ func obj_of(q) -> Dictionary:
 		return {"sys": int(q.tsys), "st": q.to, "t": q.obj}
 	if q.t in ["pirates", "raid"] and q.state == "go":
 		return {"sys": int(q.tsys), "st": "", "t": q.obj}
+	if q.get("temple",false) and q.state == "return":
+		return {"sys":int(q.sys),"st":q.st,"t":"Return to "+D.FAC[q.fac].cap}
 	return {"sys": int(q.sys), "st": q.st, "t": q.obj if q.state == "go" else "Return to the job giver in " + st[q.st].name}
 
 func objectives() -> Array:

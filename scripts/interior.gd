@@ -86,34 +86,101 @@ func wall_side(x0:float, z0:float, L:float, horiz:bool, h:float, gaps:Array, wc:
 			Vox.box(acc, Vector3(x0 + s0, 0, z0), Vector3(ln, h, 0.5), wc)
 			Vox.box(em, Vector3(x0 + s0, 0.9, z0 - 0.02), Vector3(ln, 0.08, 0.54), TRIM)
 			mark(x0 + s0, z0, ln, 0.5, h)
-			if windows and ln > 4.0:
+			if windows and ln > 4.0 and h > 4.5:
 				Vox.box(em, Vector3(x0 + s0 + 1.0, 2.4, z0 - 0.03), Vector3(ln - 2.0, 1.6, 0.56), 0x0a1020)
 		else:
 			Vox.box(acc, Vector3(x0, 0, z0 + s0), Vector3(0.5, h, ln), wc)
 			Vox.box(em, Vector3(x0 - 0.02, 0.9, z0 + s0), Vector3(0.54, 0.08, ln), TRIM)
 			mark(x0, z0 + s0, 0.5, ln, h)
-			if windows and ln > 4.0:
+			if windows and ln > 4.0 and h > 4.5:
 				Vox.box(em, Vector3(x0 - 0.03, 2.4, z0 + s0 + 1.0), Vector3(0.56, 1.6, ln - 2.0), 0x0a1020)
-	# door frames: metal posts and header, a thin warm light strip along the header's underside,
-	# and a solid lintel filling the wall above
+	# One face per jamb. Keep end caps inside their own wall section so
+	# back-to-back room frames never draw coincident faces across the opening.
 	for g in gaps:
-		var gc: float = g[0]
-		var gw: float = g[1]
-		var dh: float = minf(g[2], h)
-		if horiz:
-			if dh < h:
-				Vox.box(acc, Vector3(x0 + gc - gw / 2.0, dh, z0), Vector3(gw, h - dh, 0.5), wc, true)
-			Vox.box(acc, Vector3(x0 + gc - gw / 2.0 - 0.2, 0, z0 - 0.06), Vector3(0.2, dh + 0.2, 0.62), 0x5a5e68)
-			Vox.box(acc, Vector3(x0 + gc + gw / 2.0, 0, z0 - 0.06), Vector3(0.2, dh + 0.2, 0.62), 0x5a5e68)
-			Vox.box(acc, Vector3(x0 + gc - gw / 2.0 - 0.2, dh, z0 - 0.06), Vector3(gw + 0.4, 0.2, 0.62), 0x5a5e68, true)
-			Vox.box(em, Vector3(x0 + gc - gw / 2.0, dh - 0.04, z0 + 0.2), Vector3(gw, 0.04, 0.1), 0xffb04a, true)
-		else:
-			if dh < h:
-				Vox.box(acc, Vector3(x0, dh, z0 + gc - gw / 2.0), Vector3(0.5, h - dh, gw), wc, true)
-			Vox.box(acc, Vector3(x0 - 0.06, 0, z0 + gc - gw / 2.0 - 0.2), Vector3(0.62, dh + 0.2, 0.2), 0x5a5e68)
-			Vox.box(acc, Vector3(x0 - 0.06, 0, z0 + gc + gw / 2.0), Vector3(0.62, dh + 0.2, 0.2), 0x5a5e68)
-			Vox.box(acc, Vector3(x0 - 0.06, dh, z0 + gc - gw / 2.0 - 0.2), Vector3(0.62, 0.2, gw + 0.4), 0x5a5e68, true)
-			Vox.box(em, Vector3(x0 + 0.2, dh - 0.04, z0 + gc - gw / 2.0), Vector3(0.1, 0.04, gw), 0xffb04a, true)
+		var width: float = g[1]
+		var top := minf(g[2], h)
+		var along := Vector3.RIGHT if horiz else Vector3.BACK
+		var across := Vector3.BACK if horiz else Vector3.RIGHT
+		var center: Vector3 = Vector3(x0, 0, z0) + along * g[0]
+		var steel := 0x273749
+		if top < h:
+			Vox.box(acc, center - along * (width / 2) + Vector3.UP * top,
+				along * width + across * 0.5 + Vector3.UP * (h - top), wc, true)
+		for side in [-1, 1]:
+			var edge: Vector3 = center + along * (side * (width / 2 + 0.11))
+			Vox.box(acc, edge - along * 0.14 - across * 0.055, along * 0.28 + across * 0.61 + Vector3.UP * top, steel)
+			for i in 3:
+				Vox.box(em, edge - along * 0.048 - across * 0.068 + Vector3.UP * (0.3 + i * 0.31),
+					along * 0.096 + across * 0.636 + Vector3.UP * 0.19, 0xffb652)
+		Vox.box(acc, center - along * (width / 2 + 0.25) - across * 0.06 + Vector3.UP * top,
+			along * (width + 0.5) + across * 0.62 + Vector3.UP * 0.22, steel, true)
+		Vox.box(em, center - along * (width / 2 - 0.1) + across * 0.08 + Vector3.UP * (top - 0.045),
+			along * (width - 0.2) + across * 0.34 + Vector3.UP * 0.05, TRIM, true)
+
+# Pixel displays live in the room mesh. X and Y specify the lower left corner.
+func screen(x:float, y:float, z:float, w:float, h:float, c:int) -> void:
+	Vox.box(acc, Vector3(x, y, z), Vector3(w, h, 0.13), 0x141e2d, true)
+	Vox.box(em, Vector3(x + w * 0.06, y + h * 0.8, z + 0.132), Vector3(w * 0.78, h * 0.065, 0.012), c)
+	var cursor := MeshInstance3D.new()
+	var line := BoxMesh.new()
+	line.size = Vector3(w * 0.025, h * 0.58, 0.01)
+	cursor.mesh = line
+	cursor.position = Vector3(x + 0.06 * w, y + 0.40 * h, z + 0.154)
+	cursor.material_override = Vox.glow(0xfff5bc, 1.5)
+	cursor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sf.root.add_child(cursor)
+	var scan := cursor.create_tween().set_loops()
+	scan.tween_property(cursor, "position:x", x + 0.94 * w, 2.4)
+	scan.tween_property(cursor, "position:x", x + 0.06 * w, 1.3)
+	for i in 10:
+		var bar := h * (0.12 + 0.48 * absf(sin(i * 0.72 + x)))
+		Vox.box(em, Vector3(x + w * (0.07 + i * 0.087), y + h * 0.1, z + 0.132),
+			Vector3(w * 0.06, bar, 0.014), c if i < 7 else 0xffab56)
+
+func placard(txt:String, p:Vector3, color:int, scale_m:float, yaw:float = 0.0) -> void:
+	var lab := Label3D.new()
+	lab.font = Game.pixel_font(true)
+	lab.font_size = 72
+	lab.pixel_size = scale_m / 72.0
+	lab.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	lab.text = txt
+	lab.outline_size = 6
+	lab.modulate = D.col(color)
+	lab.position = p
+	lab.rotation.y = yaw
+	sf.root.add_child(lab)
+
+func downlight(p:Vector3, c:int, radius:float) -> void:
+	var light := OmniLight3D.new()
+	light.position = p
+	light.light_color = D.col(c)
+	light.omni_range = radius
+	light.light_energy = 1.7
+	light.distance_fade_enabled = true
+	light.distance_fade_begin = 22
+	sf.root.add_child(light)
+
+func viewport_mural(p:Vector3, w:float, h:float) -> void:
+	var gen := D.rng(int(se.seed) + 1001)
+	Vox.box(acc, p - Vector3(0.1, 0.1, 0.12), Vector3(w + 0.2, h + 0.2, 0.13), 0x192031, true)
+	Vox.box(em, p, Vector3(w, h, 0.025), 0x050a1c)
+	for i in 95:
+		var sz := gen.randf_range(0.006, 0.022) * h
+		var pos := p + Vector3(gen.randf() * (w - sz), gen.randf() * (h - sz), 0.03)
+		Vox.box(em, pos, Vector3(sz, sz, 0.01), [0x608bc2, 0xffd7aa, 0xc0ddff][i % 3])
+	# Curved horizon with discrete atmospheric bands.
+	for i in 78:
+		var x := float(i) / 78
+		var ht := h * (0.53 - pow(x - 0.72, 2) * 1.7)
+		if ht < 0.01:
+			continue
+		var q := p + Vector3(x * w, 0, 0.05)
+		Vox.box(em, q, Vector3(w / 78, ht, 0.02), 0x1a4274)
+		Vox.box(em, q + Vector3.UP * ht, Vector3(w / 78, h * 0.035, 0.02), 0x70d7ff)
+		if i % 9 < 6:
+			Vox.box(em, q + Vector3(0, ht * 0.67, 0.025), Vector3(w / 78, ht * 0.15, 0.01), 0x386aa2)
+	for x in [0.18, 0.82]:
+		Vox.box(acc, p + Vector3(w * x, 0, 0.09), Vector3(w * 0.018, h, 0.08), 0x253042, true)
 
 func mark(x0:float, z0:float, w:float, d:float, h:float) -> void:
 	sf.mark(x0, z0, w, d, h)
@@ -179,11 +246,25 @@ func shop_room(kind:String, x0:float, z0:float, w:float, d:float, door_side:Stri
 			keeper = Vector3(x0 + 1.6, 0, cz)
 			front = Vector3(x0 + 4.6, 0, cz)
 			face = Vector3(1, 0, 0)
-	Vox.box(em, Vector3(cx - 2.0, H - 1.6, cz - 0.1), Vector3(4.0, 0.3, 0.2), c)
+	# Rotate into the same shop frame used by street storefronts.
+	var fit := CityGen.new()
+	fit.sf = sf
+	fit.acc = acc
+	fit.em = em
+	var basis := Basis(Vector3.UP, atan2(-face.x, -face.z))
+	var xf := Transform3D(basis, Vector3(cx, 0, cz))
+	acc.xf = xf
+	em.xf = xf
+	acc.use_xf = true
+	em.use_xf = true
+	var across := d if door_side in ["e", "w"] else w
+	var depth := w if door_side in ["e", "w"] else d
+	fit.shop_fitout(kind, across, depth, H, depth / 2 - 3.4)
+	fit.end_local()
 	var door_p := Vector3(x0 + (w / 2.0 if door_side in ["n", "s"] else (0.0 if door_side == "w" else w)), 0, z0 + (d / 2.0 if door_side in ["e", "w"] else (0.0 if door_side == "n" else d)))
 	sf.doors.append({"kind": kind, "pos": front, "name": sf.shop_name(kind), "front": door_p, "keeper": keeper, "face": face})
-	var to_w = func(lp:Vector3) -> Vector3: return Vector3(cx, 0, cz) + lp
-	sf.shop_rooms.append({"kind": kind, "c": Vector2(cx, cz), "w": w, "d": d, "keeper": keeper, "face": face, "to_w": to_w, "h": H})
+	var to_w = func(lp:Vector3) -> Vector3: return xf * lp
+	sf.shop_rooms.append({"kind": kind, "c": Vector2(cx, cz), "w": across, "d": depth, "keeper": keeper, "face": face, "to_w": to_w, "h": H})
 	var lab := Label3D.new()
 	lab.text = sf.shop_name(kind).to_upper()
 	lab.font = Game.pixel_font(true)
@@ -195,7 +276,7 @@ func shop_room(kind:String, x0:float, z0:float, w:float, d:float, door_side:Stri
 	# corridor side of the doorway: the shop's door wall faces out toward door_side
 	var outn: Vector3 = {"n": Vector3(0, 0, -1), "s": Vector3(0, 0, 1), "e": Vector3(1, 0, 0), "w": Vector3(-1, 0, 0)}[door_side]
 	# the corridor's own wall is 0.5 m thick on the other side of ours
-	lab.position = door_p + outn * 0.56 + Vector3(0, door_h + 0.9, 0)
+	lab.position = door_p + outn * 0.78 + Vector3(0, door_h + 0.9, 0)
 	lab.rotation.y = atan2(outn.x, outn.z)
 	sf.root.add_child(lab)
 	if kind == "cantina":
@@ -255,8 +336,31 @@ func build_station() -> void:
 	for i in 3:
 		shop_room(shops[i * 2], -pw / 2.0 - 16, -22 + i * 20.0 + 1, 16, 14, "e")
 		shop_room(shops[i * 2 + 1], pw / 2.0, -22 + i * 20.0 + 1, 16, 14, "w")
-	# observation window at the north end
-	Vox.box(em, Vector3(-pw / 2.0 + 1, 1.5, -22.03), Vector3(pw - 2, 6, 0.56), 0x0a1020)
+	# Recessed shop portals, each with a matching illuminated threshold.
+	for i in 3:
+		var z := -14.0 + 20 * i
+		for j in 2:
+			var side := -1.0 if j == 0 else 1.0
+			var col: int = sf.shop_col(shops[i * 2 + j])
+			var x := side * 6.4
+			Vox.box(acc, Vector3(x - 0.09, 3.92, z - 3.05), Vector3(0.18, 1.25, 6.1), 0x192437, true)
+			for edge in [-1, 1]:
+				Vox.box(em, Vector3(x - 0.1, 0.1, z + edge * 2.1 - 0.06), Vector3(0.2, 3.7, 0.12), col)
+			Vox.box(em, Vector3(x - 0.1, 0.024, z - 1.78), Vector3(0.21, 0.015, 3.56), col)
+			for k in 4:
+				Vox.box(em, Vector3(side * (2.5 + k) - 0.33, 0.025, z - 0.08), Vector3(0.66, 0.02, 0.16), col)
+		downlight(Vector3(0, 5.4, z), 0xb5daff, 10)
+	for i in 7:
+		var z := -19.0 + i * 9.0
+		Vox.box(acc, Vector3(-6.5, 8.2, z), Vector3(13, 1.8, 0.62), WALL2, true)
+		for side in [-1, 1]:
+			Vox.box(em, Vector3(side * 4.5 - 0.19, 8.14, z), Vector3(0.38, 0.08, 6.2), TRIM)
+	for side in [-1, 1]:
+		for j in 14:
+			Vox.box(acc, Vector3(side * 1.65 - 0.11, 0.023, -18 + j * 4.0), Vector3(0.22, 0.02, 3.68), 0xb7c7da)
+	placard("PROMENADE", Vector3(0, 6.95, 40.66), TRIM, 0.84)
+	placard("HANGAR", Vector3(0, 6.95, 39.36), 0xffbb54, 0.88, PI)
+	viewport_mural(Vector3(-5.85, 1.45, -21.31), 11.7, 5.8)
 	sf.props_i.append({"pos": Vector3(0, 0, -19.5), "id": "window", "txt": "Look out of the window", "shop": ""})
 	node_path([Vector2(0, -18), Vector2(0, -2), Vector2(0, 14), Vector2(0, 30), Vector2(0, 44), Vector2(-20, 52), Vector2(20, 52)])
 	sf.plaza = Vector2(0, 0)
@@ -268,10 +372,17 @@ func build_freighter() -> void:
 	sf.props_i.append({"pos": Vector3(0, 0, 37), "id": "airlock", "txt": "Return to your ship", "shop": ""})
 	Vox.box(em, Vector3(-2, 1, 39.4), Vector3(4, 4, 0.2), 0xffc23a)
 	room(-18, -2, 36, 32, 12, [["s", 18, 4], ["n", 18, 4]], WALL2)
+	for side in [-1, 1]:
+		for j in 10:
+			Vox.box(em, Vector3(side * 1.51, 0.03, -1 + 3 * j), Vector3(0.1, 0.02, 1.6), 0xffb957)
+	Vox.box(acc, Vector3(13, 0, 11.65), Vector3(0.72, 1.05, 4.7), 0x223345)
+	Vox.box(em, Vector3(12.94, 0.73, 11.7), Vector3(0.08, 0.08, 4.6), TRIM)
+	mark(13, 11.65, 0.72, 4.7, 1)
+	placard("CARGO EXCHANGE", Vector3(15.1, 3.6, 14), 0xffc777, 0.56, -PI / 2)
 	# stacked cargo
-	for i in 14:
-		var cx = -16 + (i % 7) * 4.6
-		var cz = 2 + (i / 7) * 18.0
+	for i in 16:
+		var cx: float = [-16.2, -12.0, -7.9, -4.8, 2.6, 5.7, 9.8, 14.0][i % 8]
+		var cz = 2 + (i / 8) * 18.0
 		crate(cx, cz, 2.2, [0x8a6a3a, 0x5a6a7a, 0x7a3a3a, 0x3a6a4a][i % 4])
 		if i % 3 == 0:
 			Vox.box(acc, Vector3(cx + 0.2, 2.2, cz + 0.2), Vector3(1.8, 1.8, 1.8), 0x6a5a3a)
@@ -282,7 +393,12 @@ func build_freighter() -> void:
 		Vox.box(acc, Vector3(-8 + k * 4.4, 0, -36.5), Vector3(3.2, 1.1, 1.2), 0x2a2f38)
 		Vox.box(em, Vector3(-7.8 + k * 4.4, 1.1, -36.4), Vector3(2.8, 0.1, 0.9), [0x6ff0ff, 0x7dff6a, 0xffc23a, 0xff5a5a][k])
 		mark(-8 + k * 4.4, -36.5, 3.2, 1.2, 1)
-	Vox.box(em, Vector3(-8, 2, -37.97), Vector3(16, 4, 0.56), 0x0a1020)
+	viewport_mural(Vector3(-8, 2, -37.31), 16, 4)
+	downlight(Vector3(0, 5, -32), 0x90ccff, 11)
+	placard("FREIGHT    02", Vector3(0, 5.3, -1.3), 0xffbf60, 0.88)
+	for i in 4:
+		Vox.box(acc, Vector3(-17.5, 10.9, 2 + i * 8), Vector3(35, 1.1, 0.9), 0x433943, true)
+		Vox.box(em, Vector3(-5, 10.84, 2.1 + i * 8), Vector3(10, 0.08, 0.25), 0xffba65)
 	# the onboard trader (a market keeper in the hold)
 	sf.doors.append({"kind": "market", "pos": Vector3(12, 0, 14), "name": "Cargo trader", "front": Vector3(12, 0, 14), "keeper": Vector3(14, 0, 14), "face": Vector3(-1, 0, 0)})
 	sf.shop_rooms.append({"kind": "market", "c": Vector2(14, 14), "w": 6, "d": 6, "keeper": Vector3(14, 0, 14), "face": Vector3(-1, 0, 0), "to_w": func(lp:Vector3) -> Vector3: return Vector3(14, 0, 14) + lp, "h": 12})
@@ -297,36 +413,98 @@ func build_deck() -> void:
 	door_h = 2.6
 	# bridge
 	room(-4.5, -21, 9, 7, dh, [["s", 4.5, 2.6]], WALL, true)
-	Vox.box(acc, Vector3(-0.6, 0, -19.0), Vector3(1.2, 0.6, 1.2), 0x3a2a22)
-	Vox.box(acc, Vector3(-0.6, 0.6, -18.0), Vector3(1.2, 1.1, 0.25), 0x3a2a22)
-	Vox.box(acc, Vector3(-3.5, 0, -20.4), Vector3(7, 1.0, 0.9), 0x2a2f38)
-	Vox.box(em, Vector3(-3.3, 1.0, -20.3), Vector3(6.6, 0.08, 0.7), 0x6ff0ff)
-	mark(-3.5, -20.4, 7, 0.9, 1)
+	var trim := 0xffb957 if Game.s.ship == "ark" else 0x60deff
+	viewport_mural(Vector3(-3.8, 1.16, -20.38), 7.6, 1.89)
+	downlight(Vector3(0, 2.8, -17.6), 0xa6dfff, 6)
+	Vox.box(acc, Vector3(-3.85, 0, -20.38), Vector3(7.7, 0.86, 1.12), 0x242e43)
+	mark(-3.85, -20.38, 7.7, 1.12, 1)
+	for side in [-1, 1]:
+		var x: float = 2.67 * side
+		Vox.box(acc, Vector3(x - 0.94, 0, -19.26), Vector3(1.88, 0.86, 1.26), 0x263143)
+		mark(x - 0.94, -19.26, 1.88, 1.26, 1)
+		screen(x - 0.86, 0.86, -19.17, 1.72, 0.92, trim)
+		for j in 7:
+			Vox.box(em, Vector3(x - 0.8 + j * 0.23, 0.86, -18.52), Vector3(0.16, 0.064, 0.19), 0xff844e if j % 3 == 0 else trim)
+		for j in 3:
+			Vox.box(acc, Vector3(side * 3.88 - 0.1, 0, -19.8 + j * 2), Vector3(0.2, dh, 0.35), 0x233142)
+		Vox.box(em, Vector3(side * 3.7 - 0.05, 3.2, -20), Vector3(0.1, 0.1, 5), trim)
+	# Pilot chair, headrest, padded armrests and illuminated base.
+	Vox.box(acc, Vector3(-0.3, 0, -18.9), Vector3(0.6, 0.4, 0.6), 0x121b2a)
+	Vox.box(acc, Vector3(-0.54, 0.4, -19.15), Vector3(1.08, 0.2, 1.12), 0x99543e)
+	Vox.box(acc, Vector3(-0.54, 0.6, -18.21), Vector3(1.08, 0.78, 0.22), 0x414b5b)
+	Vox.box(acc, Vector3(-0.32, 1.38, -18.23), Vector3(0.64, 0.23, 0.26), 0xc0764d)
+	Vox.box(em, Vector3(-0.36, 1.09, -17.98), Vector3(0.72, 0.07, 0.04), trim)
+	for x in [-0.69, 0.54]:
+		Vox.box(acc, Vector3(x, 0.42, -18.98), Vector3(0.15, 0.42, 0.94), 0x28354a)
+	mark(-0.65, -19.1, 1.3, 1.05, 1)
 	sf.props_i.append({"pos": Vector3(0, 0, -17.2), "id": "helm", "txt": "Take the helm", "shop": ""})
 	# corridor with side doors
 	room(-2, -14, 4, 12, dh, [["n", 2, 2.6], ["s", 2, 2.6], ["e", 5, 2.6], ["w", 5, 2.6]], WALL)
+	placard("BRIDGE", Vector3(0, 2.94, -13.39), trim, 0.34)
+	placard("CARGO", Vector3(0, 2.94, -2.62), 0xffb555, 0.34, PI)
+	for side in [-1, 1]:
+		for i in 12:
+			var z := -13.66 + i * 0.96
+			Vox.box(acc, Vector3(side * 0.91 - 0.13, 0.025, z), Vector3(0.26, 0.02, 0.84), 0x4e6373)
+			Vox.box(em, Vector3(side * 0.91 - 0.05, 0.048, z), Vector3(0.1, 0.01, 0.39), trim if i < 6 else 0xffb957)
+		for z in [-12.9, -11.1, -6.8, -4.4, -2.9]:
+			Vox.box(acc, Vector3(side * 1.38 - 0.1, 0, z), Vector3(0.2, 3.4, 0.2), 0x1a2637)
+			Vox.box(em, Vector3(side * 1.27 - 0.025, 1.35, z), Vector3(0.05, 0.78, 0.2), trim)
+			Vox.box(acc, Vector3(-1.4, 3.1, z), Vector3(2.8, 0.3, 0.2), 0x253044, true)
+	placard("CREW", Vector3(-1.39, 2.96, -9), 0xffce98, 0.32, PI / 2)
+	placard("GALLEY", Vector3(1.39, 2.96, -9), 0x90ffd0, 0.32, -PI / 2)
+	downlight(Vector3(0, 2.6, -9), 0xffd8bb, 6.5)
 	# bunks
 	room(-8, -12, 6, 5, dh, [["e", 3, 2.6]], WALL2)
 	for k in 2:
-		Vox.box(acc, Vector3(-7.6, 0, -11.7 + k * 2.6), Vector3(2.6, 0.6, 1.4), 0x5a3a4a)
-		Vox.box(acc, Vector3(-7.6, 0.6, -11.7 + k * 2.6), Vector3(0.7, 0.25, 1.4), 0xe8e8e8)
-		mark(-7.6, -11.7 + k * 2.6, 2.6, 1.4, 1)
+		var z := -11.38 + k * 2.28
+		Vox.box(acc, Vector3(-7.42, 0, z), Vector3(2.4, 0.48, 1.42), 0x283143)
+		Vox.box(acc, Vector3(-7.42, 0.48, z), Vector3(2.4, 0.18, 1.42), 0xe7dac4)
+		Vox.box(acc, Vector3(-7.36, 0.66, z + 0.11), Vector3(0.54, 0.16, 1.19), 0xfff2dc)
+		Vox.box(acc, Vector3(-6.68, 0.66, z), Vector3(1.68, 0.13, 1.42), 0x397889 if k else 0x9b5349)
+		Vox.box(em, Vector3(-7.42, 1.45, z), Vector3(0.09, 0.08, 1.42), 0xffc086)
+		mark(-7.42, z, 2.4, 1.42, 1)
+	screen(-4.82, 1.2, -11.4, 1.98, 1.15, 0xffc086)
+	downlight(Vector3(-5.2, 2.4, -9.4), 0xffb576, 5.2)
 	sf.props_i.append({"pos": Vector3(-3.8, 0, -9.5), "id": "rest", "txt": "Rest in your bunk", "shop": ""})
 	# galley
 	room(2, -12, 6, 5, dh, [["w", 3, 2.6]], WALL2)
-	Vox.box(acc, Vector3(5.2, 0, -11.7), Vector3(2.4, 1.0, 0.9), 0x5a5e68)
-	Vox.box(em, Vector3(6.0, 1.0, -11.6), Vector3(0.5, 0.4, 0.5), 0xff9a5a)
-	mark(5.2, -11.7, 2.4, 0.9, 1)
-	sf.props_i.append({"pos": Vector3(5.6, 0, -10.0), "id": "drink", "txt": "Brew some caf (free)", "shop": ""})
-	# cargo bay showing what you're carrying
+	Vox.box(acc, Vector3(2.66, 0, -11.44), Vector3(4.72, 0.94, 1), 0x304459)
+	Vox.box(acc, Vector3(2.61, 0.94, -11.44), Vector3(4.82, 0.13, 1.06), 0xd7b685)
+	mark(2.66, -11.44, 4.72, 1, 1)
+	for i in 5:
+		var x := 2.72 + i * 0.94
+		Vox.box(acc, Vector3(x, 2.18, -11.4), Vector3(0.88, 0.94, 0.62), 0x556679)
+		Vox.box(em, Vector3(x, 2.12, -10.92), Vector3(0.86, 0.05, 0.12), 0xffdb8e)
+		Vox.box(acc, Vector3(x, 1.07, -11.19), Vector3(0.4, 0.38 + i * 0.09, 0.44), [0xd8a34a, 0xab7450, 0x53b490, 0x324566, 0x8498b4][i])
+	screen(5.43, 1.2, -10.78, 0.84, 0.58, 0xaaffbc)
+	downlight(Vector3(5, 2.74, -9), 0xffdfab, 5.5)
+	sf.props_i.append({"pos": Vector3(5.6, 0, -9.5), "id": "caf", "txt": "Brew some caf (free)", "shop": ""})
 	room(-5, -2, 10, 8, 4.6, [["n", 5, 2.6]], WALL2)
-	var i := 0
-	for g in Game.s.cargo:
-		for k in mini(4, int(Game.s.cargo[g])):
-			if i >= 12:
+	# Cargo is confined to the marked racks. Keep the centre clear even at capacity.
+	var occupied := 0
+	for side in [-1, 1]:
+		var x: float = 3.41 * side
+		mark(x - 0.9, -1.2, 1.8, 6.4, 3.5)
+		for y in [0.0, 1.6, 3.2]:
+			Vox.box(acc, Vector3(x - 0.9, y, -1.2), Vector3(1.8, 0.14, 6.4), 0x1d283b)
+			Vox.box(em, Vector3(x - side * 0.92 - 0.03, y + 0.05, -1.2), Vector3(0.06, 0.06, 6.4), 0xffad49)
+		for i in 5:
+			Vox.box(acc, Vector3(x - 0.9, 0, -1.2 + i * 1.56), Vector3(1.8, 3.3, 0.1), 0x49576c)
+		for i in 4:
+			Vox.box(acc, Vector3(side * 1.91 - 0.09, 0.03, -1.3 + i * 1.61), Vector3(0.18, 0.03, 1.4), 0xffbc53)
+	for good in D.GOODS:
+		for k in mini(4, int(Game.s.cargo.get(good.id, 0))):
+			var n := occupied
+			if n >= 16:
 				break
-			crate(-4.4 + (i % 6) * 1.5, -1.2 + (i / 6) * 1.6, 1.1, [0x8a6a3a, 0x5a6a7a, 0x7a3a3a, 0x3a6a4a][i % 4])
-			i += 1
+			var pos := Vector3((3.41 if n % 2 == 0 else -3.41) - 0.69, 0.14 + (n / 8) * 1.6, -1 + (n / 2 % 4) * 1.56)
+			Vox.box(acc, pos, Vector3(1.38, 1.29, 1.26), good.c)
+			Vox.box(acc, pos + Vector3(-0.02, 0.49, -0.02), Vector3(1.42, 0.22, 1.3), 0x263248)
+			occupied += 1
+	downlight(Vector3(0, 3.7, 2.5), 0xc3dcff, 8)
+	placard("CARGO   %d / %d" % [Game.cargo_used(), Game.stats().cargo], Vector3(0, 3.14, 5.34), trim, 0.33, PI)
+	sf.props_i.append({"pos": Vector3(0, 0, 4), "id": "manifest", "txt": "Check cargo manifest", "shop": ""})
 	node_path([Vector2(0, -16), Vector2(0, -8), Vector2(0, 1)])
 	sf.plaza = Vector2(0, -8)
 	sf.start_p = Vector3(0, 0, -16.2)

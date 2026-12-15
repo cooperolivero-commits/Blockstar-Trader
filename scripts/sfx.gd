@@ -56,7 +56,10 @@ const FX = {
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	for i in 12:
+	var limiter := AudioEffectHardLimiter.new()
+	limiter.ceiling_db = -1.2
+	AudioServer.add_bus_effect(0,limiter)
+	for i in 24:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		players.append(p)
@@ -77,6 +80,26 @@ func _ready() -> void:
 	rumble.play()
 	th = Thread.new()
 	th.start(_bg)
+
+var shutting_down := false
+
+func quit_game() -> void:
+	if shutting_down: return
+	shutting_down = true
+	abort = true
+	set_process(false)
+	# Drain the audio mix before the tree releases the players.
+	var fade := create_tween().set_parallel()
+	for node in get_children():
+		if node is AudioStreamPlayer and node.playing:
+			fade.tween_property(node,"volume_db",-80.0,0.055)
+	await get_tree().create_timer(0.07).timeout
+	for node in get_children():
+		if node is AudioStreamPlayer:
+			node.stop()
+			node.stream = null
+	await get_tree().create_timer(0.12).timeout
+	get_tree().quit()
 
 func _exit_tree() -> void:
 	abort = true
@@ -122,10 +145,17 @@ func _got_song(k:String, w:AudioStreamWAV) -> void:
 	print("Music ready: ", k)
 
 func play(k:String, vol:float = 1.0) -> void:
-	if not Game.cfg.get("sfx", true) or not fx.has(k):
+	if shutting_down or not Game.cfg.get("sfx", true) or not fx.has(k):
 		return
-	var p: AudioStreamPlayer = players[pidx]
-	pidx = (pidx + 1) % players.size()
+	var p: AudioStreamPlayer
+	for i in players.size():
+		var candidate: AudioStreamPlayer = players[pidx]
+		pidx = (pidx + 1) % players.size()
+		if not candidate.playing:
+			p = candidate
+			break
+	if not p:
+		return
 	p.stream = fx[k]
 	p.volume_db = linear_to_db(maxf(0.001, float(Game.cfg.get("sv", 0.8)) * vol))
 	p.pitch_scale = randf_range(0.96, 1.04)
@@ -154,7 +184,7 @@ func _process(dt:float) -> void:
 		play(q2[1], q2[2])
 	# music
 	var mvol = float(Game.cfg.get("mv", 0.7)) * 0.55 if Game.cfg.get("mus", true) else 0.0
-	if want != cur_song and songs.has(want):
+	if want != cur_song and songs.has(want) and not mp[1-cur].playing:
 		cur = 1 - cur
 		mp[cur].stream = songs[want]
 		mp[cur].play()
@@ -276,7 +306,14 @@ func to_wav(buf:PackedFloat32Array, rate:int, loop:bool) -> AudioStreamWAV:
 	var peak := 0.001
 	for x in buf:
 		peak = maxf(peak, absf(x))
-	var g = minf(1.0, 0.9 / peak) if loop else minf(1.0, 0.95 / peak)
+	var g = minf(0.82, 0.73 / peak) if loop else minf(0.86, 0.76 / peak)
+	# Keep music at the exact bar length. Match the endpoints with a short cosine window.
+	var edge := mini(int(rate * 0.004), buf.size() >> 1)
+	if not loop or rate != RATE or buf.size() == RATE:
+		for j in edge:
+			var weight := smoothstep(0.0,float(edge),j)
+			buf[j] *= weight
+			buf[buf.size()-1-j] *= weight
 	var bytes := PackedByteArray()
 	bytes.resize(buf.size() * 2)
 	for i in buf.size():
@@ -321,10 +358,9 @@ func engine_loop() -> AudioStreamWAV:
 	var lpv := 0.0
 	for i in n:
 		var t = float(i) / RATE
-		var x = fposmod(t * 55.0, 1.0) * 2.0 - 1.0
-		x += (1.0 if fposmod(t * 110.0, 1.0) < 0.5 else -1.0) * 0.5
-		x += (randf() * 2.0 - 1.0) * 0.25
-		lpv += 0.045 * (x - lpv)
+		var phase: float = t * TAU * 55.0
+		var x := sin(phase)*0.42 + sin(2*phase)*0.23 + sin(3*phase)*0.09 + sin(5*phase)*0.045
+		lpv = x * (0.94 + 0.06 * sin(t*TAU*3))
 		buf[i] = lpv
 	return to_wav(buf, RATE, true)
 

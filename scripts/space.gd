@@ -81,15 +81,19 @@ func make_stars() -> void:
 	var bm := BoxMesh.new()
 	bm.size = Vector3.ONE
 	mm.mesh = bm
-	mm.instance_count = 2600
+	mm.instance_count = 5100
 	var r = D.rng(4242)
 	for i in mm.instance_count:
 		var d = Vector3(r.randf_range(-1, 1), r.randf_range(-1, 1), r.randf_range(-1, 1)).normalized()
-		var s = r.randf_range(140, 420)
+		# Dense, dim stellar band behind the brighter navigation stars.
+		if i >= 2600:
+			var az := r.randf() * TAU
+			d = Vector3(cos(az), 0.31 * sin(az + 0.9) + r.randfn(0.0, 0.075), sin(az)).normalized()
+		var s = r.randf_range(140, 420) if i < 2600 else r.randf_range(90, 240)
 		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3(s, s, s)), d * 150000.0))
 		var b = r.randf_range(0.5, 1.6)
 		var tintc = [Color(1, 1, 1), Color(0.8, 0.9, 1.2), Color(1.2, 1.0, 0.8)][r.randi_range(0, 2)]
-		mm.set_instance_color(i, tintc * b)
+		mm.set_instance_color(i, tintc * b if i < 2600 else Color(0.28, 0.33, 0.59) * b)
 	stars = MultiMeshInstance3D.new()
 	stars.multimesh = mm
 	var m := StandardMaterial3D.new()
@@ -128,6 +132,7 @@ func build_system(i:int) -> void:
 	ev = null
 	nav = -1
 	quest_spawned = false
+	nav_city = ""
 	sys_i = i
 	Game.s.sys = i
 	var sy: Dictionary = Game.gal[i]
@@ -169,7 +174,7 @@ func build_system(i:int) -> void:
 func refresh_ship_model() -> void:
 	if ship and is_instance_valid(ship):
 		ship.queue_free()
-	ship = Vox.ship(Game.ship().v, 1.5)
+	ship = Vox.ship(Game.ship().v, 1.0)
 	ship.set_meta("sid", str(Game.s.get("ship", "")))
 	add_child(ship)
 
@@ -187,7 +192,7 @@ func voxel_planet(pl:Dictionary, R:float, pt:Dictionary) -> Node3D:
 	if planet_cache.has(key):
 		meshes = planet_cache[key]
 	else:
-		var N := 52
+		var N := 56
 		var cell = R * 2.0 / (N - 6)
 		var half = N * cell / 2.0
 		noise.seed = int(pl.seed) % 100000
@@ -212,7 +217,7 @@ func voxel_planet(pl:Dictionary, R:float, pt:Dictionary) -> Node3D:
 					var col: Color
 					var em := false
 					if gas:
-						var band = sin(v.y * 9.0 + noise.get_noise_3dv(v * 0.7) * 3.0) * 0.5 + 0.5
+						var band = snappedf(sin(v.y * 17.0 + noise.get_noise_3dv(v * 1.2) * 2.4) * 0.5 + 0.5, 0.16)
 						col = D.col(c[0]).lerp(D.col(c[1]), band).lerp(D.col(c[2]), clampf(h - 0.4, 0, 1))
 					elif h < sea:
 						col = D.col(c[0]).lerp(D.col(c[0]).darkened(0.3), (sea - h) * 2.0)
@@ -224,6 +229,9 @@ func voxel_planet(pl:Dictionary, R:float, pt:Dictionary) -> Node3D:
 						col = D.col(c[1]).lerp(D.col(c[2]), clampf((h - sea) * 3.0, 0, 1))
 						if up > 0.7:
 							col = col.lerp(D.col(c[3]), 0.5)
+					if not gas and h > sea and absf(v.y) <= 0.86:
+						var region = floorf(noise.get_noise_3dv(v * 2.2) * 5.0)
+						col = col.lightened(region * 0.045) if region > 0 else col.darkened(-region * 0.055)
 					if absf(v.y) > 0.86 and not gas:
 						col = col.lerp(D.col(c[3]), 0.85)
 						em = false
@@ -282,8 +290,9 @@ func station_model() -> Node3D:
 	var em = Vox.Acc.new()
 	var R = 160.0
 	# the ring
-	for k in 36:
-		var a = k * TAU / 36.0
+	for k in 48:
+		if k in [10,11,12,13,14]: continue
+		var a = k * TAU / 48.0
 		acc.xf = Transform3D(Basis(Vector3.UP, -a), Vector3(cos(a) * R, 0, sin(a) * R))
 		acc.use_xf = true
 		Vox.box(acc, Vector3(-16, -9, -10), Vector3(32, 18, 20), 0x8a94a4 if k % 2 == 0 else 0x9aa4b4)
@@ -291,19 +300,31 @@ func station_model() -> Node3D:
 		em.use_xf = true
 		Vox.box(em, Vector3(-12, -2, -10.2), Vector3(24, 3, 0.2), 0xffe0a0)
 		Vox.box(em, Vector3(-12, -2, 10.0), Vector3(24, 3, 0.2), 0xffe0a0)
+		Vox.box(em, Vector3(16, 3, -8), Vector3(0.5, 2, 16), 0x6fe9ff)
+		if k % 6 == 0:
+			Vox.box(acc, Vector3(-4, -20, -7), Vector3(34, 44, 14), 0x55627a, true)
+			Vox.box(em, Vector3(30, -17, -4), Vector3(1, 38, 8), 0xffad52)
 	acc.use_xf = false
 	em.use_xf = false
 	# spokes and hub
 	for k in 4:
+		if k == 1: continue
 		var a2 = k * TAU / 4.0
 		var d2 = Vector3(cos(a2), 0, sin(a2))
-		for t in 6:
+		for t in range(2,6):
 			var c = d2 * (30.0 + t * 20.0)
-			Vox.box(acc, c - Vector3(8, 5, 8), Vector3(16, 10, 16), 0x6a7480)
-	Vox.box(acc, Vector3(-30, -40, -30), Vector3(60, 80, 60), 0x7a8494)
-	Vox.box(em, Vector3(-31, 30, -31), Vector3(62, 4, 62), 0x6ff0ff)
-	# docking bay mouth (glowing) on the +z side of the hub
-	Vox.box(em, Vector3(-18, -14, 30.2), Vector3(36, 24, 0.5), 0x3a7bd5)
+			Vox.box(acc, c - Vector3(10.5, 5, 10.5), Vector3(21, 10, 21), 0x6a7480)
+	# Open collar around a 44 m aperture at z=30. Interior extends to z=-88.
+	for side in [-1,1]:
+		var x: float = -70 if side < 0 else 34
+		Vox.box(acc,Vector3(x,-22,-92),Vector3(36,54,121),0x45536b,true)
+		Vox.box(em,Vector3(x,18,29),Vector3(36,2,1),0x6ff0ff)
+		for z in [50,85,120,155]:
+			Vox.box(em,Vector3(side*36,-9,z),Vector3(2,4,4),0x66ebff)
+	Vox.box(acc,Vector3(-34,-24,-92),Vector3(68,14,121),0x4b5975,true)
+	Vox.box(acc,Vector3(-34,16,-92),Vector3(68,24,121),0x70819b,true)
+	Vox.box(acc,Vector3(-34,-10,-96),Vector3(68,26,4),0x39465c,true)
+	Vox.box(em,Vector3(-22,9,29),Vector3(44,1,1),0x6ff0ff)
 	Vox.box(em, Vector3(-2, 40, -2), Vector3(4, 40, 4), 0xff4040)
 	return Vox.mi([Vox.to_mesh(acc), Vox.to_mesh(em)], null, false)
 
@@ -323,6 +344,20 @@ func planet_node(pl:Dictionary) -> Node3D:
 	var R: float = pl.R
 	var pt: Dictionary = D.PT[pl.type]
 	n.add_child(voxel_planet(pl, R, pt))
+	if pl.type in ["core", "terran", "ocean", "ice", "jungle"]:
+		var clouds := Vox.Acc.new()
+		var wind := D.rng(int(pl.seed) + 113)
+		for i in 65:
+			var lon := wind.randf() * TAU
+			var lat := wind.randf_range(-1.14, 1.14)
+			for j in wind.randi_range(3, 9):
+				lon += 0.053
+				lat += wind.randf_range(-0.028, 0.028)
+				var p := Vector3(cos(lon) * cos(lat), sin(lat), sin(lon) * cos(lat)) * R * 1.135
+				Vox.box(clouds, p, Vector3.ONE * R * wind.randf_range(0.034, 0.065), 0xe5f1ff, true)
+		var shell := Vox.mi([Vox.to_mesh(clouds), null], n, false)
+		var flow := shell.create_tween().set_loops()
+		flow.tween_property(shell, "rotation:y", TAU, 285.0).as_relative()
 	var at := MeshInstance3D.new()
 	var asm := SphereMesh.new()
 	asm.radius = R * 1.16
@@ -332,27 +367,55 @@ func planet_node(pl:Dictionary) -> Node3D:
 	at.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	n.add_child(at)
 	if pl.get("ring", false):
-		var rg := MeshInstance3D.new()
-		var tm := TorusMesh.new()
-		tm.inner_radius = R * 1.4
-		tm.outer_radius = R * 2.1
-		rg.mesh = tm
-		rg.scale = Vector3(1, 0.03, 1)
-		rg.rotation = Vector3(0.35, 0, 0.2)
-		rg.material_override = Vox.glow_alpha(pt.c[1], 0.5, 0.9)
-		n.add_child(rg)
+		# Offset belts of broken ice, batched to one mesh per ringed planet.
+		var belt := Vox.Acc.new()
+		var gen := D.rng(int(pl.seed) + 88)
+		for i in 1350:
+			var a := gen.randf() * TAU
+			var dist := R * (gen.randf_range(1.38, 1.61) if i % 3 else gen.randf_range(1.72, 2.03))
+			var span := R * gen.randf_range(0.012, 0.052)
+			var p := Vector3(cos(a) * dist, gen.randf_range(-0.018, 0.018) * R, sin(a) * dist)
+			Vox.box(belt, p, Vector3(span, span * 0.48, span), [pt.c[1], 0xe9d6be, 0x95afc8][i % 3], true)
+		var arc := Vox.mi([Vox.to_mesh(belt), null], n, false)
+		arc.rotation = Vector3(0.34, 0, 0.22)
+		var turn := arc.create_tween().set_loops()
+		turn.tween_property(arc, "rotation:y", TAU, 890.0).as_relative()
 	# little settlement beacons
 	for id in pl.st:
 		var se: Dictionary = Game.st[id]
 		var b := MeshInstance3D.new()
 		var bx := BoxMesh.new()
-		bx.size = Vector3(30, 30, 30)
+		bx.size = Vector3(6, 6, 6)
+		b.visibility_range_begin = 480.0
 		b.mesh = bx
-		var dirv = Vector3(D.ih(D.hs(id), 1, 0, 0) - 0.5, D.ih(D.hs(id), 2, 0, 0) * 0.6 - 0.3, D.ih(D.hs(id), 3, 0, 0) - 0.5).normalized()
-		b.position = dirv * R * 1.003
+		var dirv = city_axis(id)
+		b.position = dirv * R * 1.164
 		b.material_override = Vox.glow(D.FAC[se.hub].col if se.hub != "" else 0xffd27a, 2.0)
 		n.add_child(b)
 	return n
+
+# The same vector drives the physical beacon, the HUD and the descent resolver.
+func city_axis(id:String) -> Vector3:
+	return Vector3(D.ih(D.hs(id),1,0,0)-0.5, D.ih(D.hs(id),2,0,0)*0.6-0.3, D.ih(D.hs(id),3,0,0)-0.5).normalized()
+
+func beacon_pos(p:Dictionary,id:String) -> Vector3:
+	return p.pos + city_axis(id)*p.R*1.164
+
+func approach_city(p:Dictionary) -> String:
+	if auto and nav_city in p.d.st: return nav_city
+	var best := ""
+	var top := -INF
+	var normal: Vector3 = (pos-p.pos).normalized()
+	for id in p.d.st:
+		var toward := (beacon_pos(p,id)-pos).normalized()
+		var facing := city_axis(id).dot(normal)
+		var alignment := fwd().dot(toward)
+		var score := facing + alignment*0.68
+		if alignment > 0.999 and facing > 0.0: score += 3.0
+		if score > top:
+			top = score
+			best = id
+	return best
 
 # ------------------------------------------------------------------ entering / leaving
 func place_at(p:Vector3, f:Vector3) -> void:
@@ -471,25 +534,40 @@ func update(dt:float) -> void:
 	if boost_k > 0.5:
 		shake = maxf(shake, 0.06 * boost_k)
 	pos += fwd() * speed * dt
+	if station != null:
+		var local: Vector3 = pos - station.pos
+		if auto and nav == -2 and local.length()<530:
+			dock_station()
+			return
+		if local.z > 30 and local.z < 145 and absf(local.x) < 24 and absf(local.y) < 14 and fwd().z < -0.65:
+			dock_station()
+			return
 	# keep out of planets and the star
 	for p in planets:
 		var d: float = pos.distance_to(p.pos)
-		if d < p.R * 1.17:
-			pos = p.pos + (pos - p.pos).normalized() * p.R * 1.17
-			if p.d.st.size() > 0 and not descending and fwd().dot((p.pos - pos).normalized()) > 0.2:
-				descending = true
-				# pick the settlement you're flying toward (or the only one)
-				var best_id: String = p.d.st[0]
-				descend(Game.st[best_id])
-			else:
-				speed *= 0.5
+		# Begin generating the destination while there is still room to fly.
+		var normal: Vector3 = (pos-p.pos).normalized()
+		var inward := -fwd().dot(normal)
+		var ready: bool = not auto or nav_city=="" or (nav_city in p.d.st and city_axis(nav_city).dot(normal)>0.93)
+		var entry: float = p.R*1.25 + minf(speed*1.9,p.R*0.24)
+		if not descending and ready and not p.d.st.is_empty() and d < entry and inward > 0.12 and (not auto or nav_city!="") and speed>0.5:
+			descending = true
+			descend(Game.st[approach_city(p)])
+			return
+		if d < p.R*1.205:
+			# Uninhabited worlds and grazing passes stay in orbit.
+			pos = p.pos + normal*p.R*1.205
+			if inward>0 and not auto:
+				speed = move_toward(speed,0,maxs*dt*inward)
 	if pos.length() < 3000.0:
 		pos = pos.normalized() * 3000.0
 		hurt(20.0 * dt)
 	ship.position = pos
 	Vox.orient(ship, bas)
 	var inner: Node3D = ship.get_meta("inner")
-	inner.rotation.z = lerpf(inner.rotation.z, -yaw * 0.35 - main.mouse.x * 0.003, minf(1.0, dt * 4.0))
+	inner.rotation.z = lerpf(inner.rotation.z, clampf(-yaw * 0.35 - main.mouse.x * 0.003, -0.56, 0.56), 1.0 - exp(-dt * 5.0))
+	inner.rotation.x = lerpf(inner.rotation.x, -pitch * 0.085 + boost_k * 0.045, 1.0 - exp(-dt * 6.0))
+	inner.position.y = sin(main.game_t * 1.8) * 0.09 * (1.0 - boost_k)
 	Vox.set_thrust(ship, clampf(speed / maxs, 0.0, 1.6) + boost_k * 1.4)
 	# afterburner: a trail of hot blocks, an engine light, and a shimmer ring when it kicks in
 	if boost_k > 0.15:
@@ -552,7 +630,7 @@ func nav_dist() -> float:
 func autopilot(dt:float, turn:float, ang:Vector3) -> Vector3:
 	if nav == -2 and station != null:
 		var to2: Vector3 = station.pos + Vector3(0, 0, 380) - pos
-		if to2.length() < 300.0:
+		if to2.length() < 90.0:
 			auto = false
 			nav = -1
 			thr = 0.1
@@ -564,6 +642,22 @@ func autopilot(dt:float, turn:float, ang:Vector3) -> Vector3:
 	var p: Dictionary = planets[nav]
 	var to: Vector3 = p.pos - pos
 	var dist = to.length() - p.R
+	if nav_city != "" and nav_city in p.d.st:
+		var axis := city_axis(nav_city)
+		var radial: Vector3 = (pos-p.pos).normalized()
+		var arc := radial.angle_to(axis)
+		# Round the limb first. A chord straight to a far-side beacon intersects the planet.
+		if arc > 0.29:
+			var pole := radial.cross(axis)
+			if pole.length_squared()<0.00001: pole = radial.cross(Vector3.UP)
+			var direction := radial.rotated(pole.normalized(),minf(0.52,arc))
+			to = p.pos+direction*p.R*1.52-pos
+		else:
+			to = beacon_pos(p,nav_city)-pos
+		var turn_goal := bfwd(to.normalized(),bas.y)
+		bas = bas.slerp(turn_goal,minf(1.0,turn*dt*1.6)).orthonormalized()
+		thr = clampf(to.length()/1800.0,0.23,1.0) * clampf(bas.z.dot(to.normalized()),0.06,1.0)
+		return Vector3.ZERO
 	if dist < p.R * 0.5:
 		auto = false
 		thr = 0.15
@@ -622,15 +716,18 @@ func update_warp(dt:float, maxs:float) -> void:
 	pos += fwd() * speed * dt
 	ship.position = pos
 	Vox.set_thrust(ship, 3.0)
-	main.cam.fov = lerpf(main.cam.fov, 115.0 if el < 4.1 else 70.0, minf(1.0, dt * 2.5))
 	update_dust(dt)
 	update_camera(dt, true)
+	main.cam.fov = lerpf(70.0,94.0,minf(smoothstep(0,1.5,el),smoothstep(0,1,warp_t)))
 	update_sky()
 	if warp_t <= 0.9 and warp_to >= 0:
 		var to = warp_to
 		warp_to = -1
 		arrive(to)
-		main.ui.flash(Color(0.8, 0.95, 1.0), 0.6)
+		cam_off = Vector3.ZERO
+		update_camera(0.0,false)
+		update_sky()
+		main.ui.flash(Color(0.8, 0.95, 1.0), 0.2)
 		Sfx.play("boom", 0.4)
 		speed = maxs * 6.0
 	if warp_t <= 0.0:
@@ -657,6 +754,10 @@ func action(a:String) -> void:
 		"fire": pass
 
 func toggle_auto() -> void:
+	if nav == -2 and station != null:
+		auto = not auto
+		main.ui.toast(("Autopilot · "+station.se.name) if auto else "Autopilot off","g")
+		return
 	if nav < 0:
 		# pick the planet of the first objective in this system, else the nearest with a settlement
 		for o in Game.objectives():
@@ -676,13 +777,14 @@ func toggle_auto() -> void:
 	auto = not auto
 	main.ui.toast(("Autopilot: heading to " + planets[nav].d.name) if auto else "Autopilot off", "g")
 
-func set_nav(k:int) -> void:
+func set_nav(k:int, city_id:String = "") -> void:
+	nav_city = city_id
 	nav = k
 	auto = true
 	if k == -2:
 		main.ui.toast("Autopilot: heading to " + station.se.name, "g")
 		return
-	main.ui.toast("Autopilot: heading to " + planets[k].d.name, "g")
+	main.ui.toast("Autopilot · " + (Game.st[city_id].name if city_id != "" else planets[k].d.name), "g")
 
 func fire_player(st:Dictionary) -> void:
 	fire_cd = 0.16
@@ -1167,6 +1269,7 @@ func update_fx(dt:float) -> void:
 # ------------------------------------------------------------------ landing & jumping
 var near_station := false
 var descending := false
+var nav_city := ""
 var trail_t := 0.0
 var boost_was := false
 var eng_light: OmniLight3D
@@ -1194,20 +1297,20 @@ func land_check() -> void:
 	if near_station:
 		main.ui.prompt("E / Y: Dock with %s" % station.se.name)
 	elif land_pl >= 0:
-		main.ui.prompt("E / Y: Land on %s   ·   or just fly down into the clouds" % planets[land_pl].d.name)
+		main.ui.prompt("E / Y: Choose landing   ·   " + Game.st[approach_city(planets[land_pl])].name)
 	elif ev != null and ev.near and not ev.done:
 		main.ui.prompt("E / Y: Respond to the signal")
 	elif Game.ship().get("walk", false) and not threat():
 		main.ui.prompt("E / Y: Leave the helm", true)
 
-## Docking: slide into the hangar, fade, step out on the station's pad.
+## Docking hands the live chase camera to the bay approach.
 func dock_station() -> void:
+	if main.streaming: return
 	auto = false
 	var st2: Dictionary = station.se
 	main.ui.toast("Docking clearance granted. Welcome to %s." % st2.name, "g")
 	Sfx.play("door")
-	var go = func(): main.enter_settlement(st2, "dock")
-	main.transition(go, Color(0, 0, 0))
+	main.enter_settlement(st2, "dock")
 
 func land_request() -> void:
 	if land_pl < 0:
@@ -1226,10 +1329,10 @@ func land_request() -> void:
 		main.ui.choice("Where to land?", "There is more than one settlement on %s." % planets[land_pl].d.name, opts)
 
 func descend(se:Dictionary) -> void:
+	if main.streaming: return
 	auto = false
-	var cb = func(): main.enter_settlement(se, "surf")
-	main.transition(cb, Color(1, 1, 1))
-	Sfx.set_engine(0.0, 1.0)
+	descending = true
+	main.enter_settlement(se, "surf")
 
 func can_jump(to:int) -> String:
 	if main.mode != "space":
