@@ -235,9 +235,13 @@ func _on_peer_disconnected(id:int) -> void:
 		roster_changed.emit()
 
 func _on_connected() -> void:
+	if not joining:
+		return
 	hello.rpc_id(1, PROTO, Game.SAVE_VER, my_name)
 
 func _on_failed() -> void:
+	if not joining:
+		return
 	leave()
 	toast("Couldn't reach the host. Check the room code, that the host is in game, and that you're both signed in to Tailscale.", "b")
 	if main() != null and main().mode == "title":
@@ -268,6 +272,12 @@ func hello(proto:int, save_ver:int, name_s:String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func welcome(seed_in:int, host_name:String) -> void:
+	# Back or Continue can win the race with a delayed handshake.
+	if not joining:
+		return
+	if main().mode != "title" or main().ui.kind != "coop" or seed_in < 0:
+		leave()
+		return
 	joining = false
 	active = true
 	seed_v = seed_in
@@ -278,6 +288,8 @@ func welcome(seed_in:int, host_name:String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func rejected(reason:String) -> void:
+	if not joining:
+		return
 	leave()
 	toast(reason, "b")
 	if main() != null and main().mode == "title":

@@ -316,6 +316,9 @@ func load_game() -> bool:
 func save() -> void:
 	if s.is_empty():
 		return
+	if slot != "" and slot != ("coop_%d" % int(s.seed)):
+		push_error("Refusing to write a different galaxy into the co-op save.")
+		return
 	var f = FileAccess.open(save_path(), FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(s))

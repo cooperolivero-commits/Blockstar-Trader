@@ -406,6 +406,8 @@ func card(title:String, right:String, desc:String, buttons:Array, parent:Control
 
 # ------------------------------------------------------------------ overlay system
 func open(k:String, title:String, b:Callable, tabs:Array = []) -> void:
+	if Net.joining and k != "coop":
+		Net.leave()
 	# menus need a free mouse pointer
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var fresh := not ov.visible or k != kind or k == "maps"
@@ -516,6 +518,8 @@ func reveal_focus(button) -> void:
 		scroll.scroll_vertical = 0
 
 func close_all() -> void:
+	if Net.joining:
+		Net.leave()
 	# swallow the button that closed the menu so it doesn't also dodge/jump/fire
 	main.block_t = 0.3
 	ov.visible = false

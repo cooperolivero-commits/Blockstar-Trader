@@ -240,6 +240,8 @@ func cheat_spawn() -> void:
 		surf.cheat_spawn_foes()
 
 func start_game(load_save:bool, seed_v:int = -1, slot:String = "") -> void:
+	if Net.joining:
+		Net.leave()
 	Game.slot = slot
 	if load_save and Game.load_game():
 		pass
@@ -255,12 +257,11 @@ func start_game(load_save:bool, seed_v:int = -1, slot:String = "") -> void:
 
 ## Joined a co-op game: play in the host's galaxy with a separate co-op save for that galaxy.
 func start_coop_guest(seed_v:int) -> void:
-	var slot := "coop_%d" % seed_v
-	Game.slot = slot
-	var have := Game.has_save()
-	if mode == "title":
-		ui.close_all()
-		start_game(have, seed_v, slot)
+	if mode != "title":
+		return
+	ui.close_all()
+	# Only start_game selects a slot. It creates the guest save if missing.
+	start_game(true, seed_v, "coop_%d" % seed_v)
 
 func on_planet() -> bool:
 	return mode in ["surf", "land", "lift", "pad", "foot", "car"]
