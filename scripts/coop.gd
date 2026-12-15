@@ -217,7 +217,7 @@ func draw(c:Control, ui) -> void:
 			ui.draw_text(c, sp2, nm, TAG, 15 if dist < 60.0 else 13, true)
 	# roster, right-aligned under the radar
 	var y := 266.0
-	right_text(c, ui, y, "CO-OP%s" % (" · HOST" if Net.is_host else ""), TAG, 13)
+	right_text(c, ui, y, "CO-OP%s" % ((" · CODE " + Net.room_code()) if Net.is_host else ""), TAG, 13)
 	for id in Net.peers:
 		y += 18.0
 		right_text(c, ui, y, "%s · %s" % [Net.pname(id), where(id)], Color(0.85, 0.92, 1.0), 12)

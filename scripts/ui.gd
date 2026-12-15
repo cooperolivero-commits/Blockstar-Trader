@@ -1436,6 +1436,18 @@ func open_coop() -> void:
 	var b = func():
 		if Net.active:
 			content.add_child(lbl("You're in a co-op game%s." % (" (hosting)" if Net.is_host else ""), 20, GOLD))
+			if Net.is_host:
+				var code: String = Net.room_code()
+				if code == "":
+					note("Couldn't find this computer's address. Is Tailscale running?")
+				else:
+					content.add_child(lbl("Room code:  %s" % code, 30, CYAN))
+					if not Net.is_tailscale_code(code):
+						note("That code only works on the same Wi-Fi. Turn on Tailscale and reopen this to get an internet code.")
+					var _cp = func():
+						DisplayServer.clipboard_set(code)
+						toast("Room code copied.", "g")
+					content.add_child(btn("Copy code", _cp))
 			for id in Net.peers:
 				note("%s · %s" % [Net.pname(id), main.coop.where(id)])
 			if Net.peers.is_empty():
@@ -1453,10 +1465,10 @@ func open_coop() -> void:
 				open_coop()
 			content.add_child(btn("Cancel", _cx, true, true))
 			return
-		note("Play together for free. One of you hosts; the others join with the host's address.")
-		note("Over the internet, install Tailscale (free) on both computers, sign in to the same Tailscale account or tailnet, and use the host's Tailscale address (it starts with 100.). On the same Wi-Fi you can use the local address instead.")
+		note("Play together for free. One of you hosts and gets a room code; the others type it in to join.")
+		note("To play over the internet, both computers need Tailscale (free) running and signed in to the same Tailscale account or tailnet. On the same Wi-Fi you don't need it.")
 		var nm := coop_field("Your name", str(Game.cfg.get("coop_name", Net.default_name())), "Pilot name")
-		var ip := coop_field("Host address", str(Game.cfg.get("coop_ip", "")), "e.g. 100.101.102.103")
+		var ip := coop_field("Room code", str(Game.cfg.get("coop_ip", "")), "e.g. KQ7XB")
 		var keep = func():
 			Game.cfg.coop_name = nm.text.strip_edges()
 			Game.cfg.coop_ip = ip.text.strip_edges()
@@ -1474,7 +1486,8 @@ func open_coop() -> void:
 				main.start_game(Game.has_save())
 			else:
 				close_all()
-			toast("Hosting co-op on port %d. Tell your friend your Tailscale address." % Net.PORT, "g")
+			var rc: String = Net.room_code()
+			toast("Hosting co-op. Room code: %s (also under the radar and in Menu → Co-op)." % rc if rc != "" else "Hosting co-op, but couldn't find this computer's address. Is Tailscale running?", "g")
 		var _join = func():
 			keep.call()
 			var err: String = Net.join(ip.text, nm.text)

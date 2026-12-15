@@ -58,6 +58,105 @@ static func default_name() -> String:
 			return v.substr(0, 16)
 	return "Pilot"
 
+# ------------------------------------------------------------------ room codes
+## A room code is just the host's address squeezed into a few letters, so nobody has to
+## type a 100.x.y.z address. No server is involved: the guest's game turns the code back
+## into the address. Tailscale addresses (100.64.0.0/10) become 5 letters, home Wi-Fi
+## addresses (192.168.x.y) 4 letters, and any other IPv4 address 7 letters.
+const CODE_CHARS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no I, O, 0 or 1 to mix up
+
+static func ip_to_int(ip:String) -> int:
+	var parts := ip.split(".")
+	if parts.size() != 4:
+		return -1
+	var v := 0
+	for p in parts:
+		if not p.is_valid_int() or int(p) < 0 or int(p) > 255:
+			return -1
+		v = (v << 8) | int(p)
+	return v
+
+static func int_to_ip(v:int) -> String:
+	return "%d.%d.%d.%d" % [(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]
+
+static func to_letters(v:int, n:int) -> String:
+	var out := ""
+	for i in n:
+		out = CODE_CHARS[v & 31] + out
+		v >>= 5
+	return out
+
+static func code_for_ip(ip:String) -> String:
+	var v := ip_to_int(ip)
+	if v < 0:
+		return ""
+	if (v >> 22) == ((100 << 2) | 1):      # 100.64.0.0/10: Tailscale
+		return to_letters(v & 0x3FFFFF, 5)
+	if (v >> 16) == ((192 << 8) | 168):    # 192.168.0.0/16: home Wi-Fi
+		return to_letters(v & 0xFFFF, 4)
+	return to_letters(v, 7)
+
+## Turn a code (or a plain address) back into an address. Returns "" if it isn't one.
+static func ip_for_code(code:String) -> String:
+	code = code.strip_edges()
+	if code.contains("."):
+		return code if ip_to_int(code) >= 0 else ""
+	code = code.to_upper().replace("-", "").replace(" ", "")
+	var v := 0
+	for ch in code:
+		var k := CODE_CHARS.find(ch)
+		if k < 0:
+			return ""
+		v = (v << 5) | k
+	match code.length():
+		5:
+			if v > 0x3FFFFF:
+				return ""
+			return int_to_ip((((100 << 2) | 1) << 22) | v)
+		4:
+			if v > 0xFFFF:
+				return ""
+			return int_to_ip((((192 << 8) | 168) << 16) | v)
+		7:
+			if v > 0xFFFFFFFF:
+				return ""
+			return int_to_ip(v)
+	return ""
+
+## This computer's best address for friends to reach: Tailscale first, then home Wi-Fi, then other private ones.
+static func my_address() -> String:
+	var best := ""
+	var rank := 9
+	for a in IP.get_local_addresses():
+		var v := ip_to_int(a)
+		if v < 0 or (v >> 24) == 127 or (v >> 16) == ((169 << 8) | 254):
+			continue
+		var r := 9
+		if (v >> 22) == ((100 << 2) | 1):
+			r = 0
+		elif (v >> 16) == ((192 << 8) | 168):
+			r = 1
+		elif (v >> 24) == 10 or (v >> 20) == ((172 << 4) | 1):
+			r = 2
+		if r < rank:
+			rank = r
+			best = a
+	return best
+
+var code_cache := ""
+var code_t := -1.0
+
+## This host's room code (re-checked every few seconds, in case Tailscale was just turned on).
+func room_code() -> String:
+	var now := Time.get_ticks_msec() / 1000.0
+	if code_t < 0.0 or now - code_t > 5.0:
+		code_t = now
+		code_cache = code_for_ip(my_address())
+	return code_cache
+
+func is_tailscale_code(code:String) -> bool:
+	return code.length() == 5
+
 # ------------------------------------------------------------------ session
 ## Start hosting. Returns an error message, or "" on success.
 func host(name_s:String) -> String:
@@ -77,9 +176,12 @@ func host(name_s:String) -> String:
 ## Start connecting to a host. The game starts when the host welcomes us (see welcome()).
 func join(ip:String, name_s:String) -> String:
 	leave()
-	ip = ip.strip_edges()
-	if ip == "":
-		return "Type the host's address first."
+	if ip.strip_edges() == "":
+		return "Type the host's room code first."
+	var addr := ip_for_code(ip)
+	if addr == "":
+		return "That room code doesn't look right. It's 4, 5 or 7 letters and numbers, like KQ7XB."
+	ip = addr
 	var p := ENetMultiplayerPeer.new()
 	var err := p.create_client(ip, PORT)
 	if err != OK:
@@ -137,7 +239,7 @@ func _on_connected() -> void:
 
 func _on_failed() -> void:
 	leave()
-	toast("Couldn't reach the host. Check the address, that the host is in game, and that you're both on Tailscale.", "b")
+	toast("Couldn't reach the host. Check the room code, that the host is in game, and that you're both signed in to Tailscale.", "b")
 	if main() != null and main().mode == "title":
 		main().ui.open_coop()
 

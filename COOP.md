@@ -16,20 +16,26 @@ It works between Mac and Windows.
 
 **Host**
 
-1. Open the game, press **Co-op**, type your name, then press **Host game**.
+1. Make sure Tailscale is running and signed in.
+2. Open the game, press **Co-op**, type your name, then press **Host game**.
    This continues your saved game, or starts a new one if you have none.
    You can also host from the in-game **Menu → Co-op**.
-2. The first time, your computer may ask whether the game can accept incoming connections. Say **Allow**.
-3. Find your Tailscale address (click the Tailscale icon in the menu bar / system tray; it starts with
-   `100.`) and send it to the other player.
+3. The first time, your computer may ask whether the game can accept incoming connections. Say **Allow**.
+4. You get a **room code** (5 letters and numbers, like `KQ7XB`). It is shown when you start hosting,
+   under the radar, and in **Menu → Co-op** (with a Copy button). Send it to the other player.
 
 **Guest**
 
-1. Open the game, press **Co-op**, type your name and the host's Tailscale address, then press **Join game**.
-2. You arrive in the host's galaxy as a separate co-op pilot. Your own solo save is not touched;
+1. Make sure Tailscale is running and signed in.
+2. Open the game, press **Co-op**, type your name and the room code, then press **Join game**.
+3. You arrive in the host's galaxy as a separate co-op pilot. Your own solo save is not touched;
    your co-op pilot is saved separately (one per host galaxy) and is there again next time you join.
 
-On the same Wi-Fi you can skip Tailscale and use the host's local address (like `192.168.1.20`).
+The room code is just the host's Tailscale address written in letters. No server is involved, so it
+stays free, but it also means both of you still need Tailscale. The code stays the same every time
+you host from the same computer. You can still type a full address (like `100.101.102.103`) instead.
+
+On the same Wi-Fi you don't need Tailscale: with it turned off, the host gets a 4-letter code that works at home.
 Without Tailscale over the internet, the host would need to forward UDP port **24750** on their router.
 
 ## What is shared
