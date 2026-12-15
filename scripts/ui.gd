@@ -80,7 +80,7 @@ func _ready() -> void:
 	hud.theme = th
 	add_child(hud)
 	marks = DrawBox.new()
-	marks.fn = draw_marks
+	marks.fn = draw_marks_all
 	marks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	marks.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(marks)
@@ -534,7 +534,7 @@ func back() -> void:
 	if kind == "guide":
 		show_title()
 		return
-	if kind == "settings":
+	if kind == "settings" or kind == "coop":
 		if main.mode == "title":
 			show_title()
 		else:
@@ -1013,6 +1013,11 @@ func shake(t:float) -> void:
 	shake_t = t
 
 # ------------------------------------------------------------------ on-screen markers
+func draw_marks_all(c:Control) -> void:
+	draw_marks(c)
+	if main.coop != null:
+		main.coop.draw(c, self)
+
 func draw_marks(c:Control) -> void:
 	if main.mode == "space" and main.space.warp_t > 0:
 		return
@@ -1086,7 +1091,7 @@ func draw_marks(c:Control) -> void:
 				if not cam.is_position_behind(lead):
 					c.draw_circle(cam.unproject_position(lead), 4, Color(1, 1, 1, 0.7))
 		for ms in spc.missiles:
-			if ms.owner == "e" and ms.decoy == null:
+			if ms.owner == "e" and ms.get("at_me", true) and ms.decoy == null:
 				edge_or_mark(c, ms.pos, Color(1, 0.2, 0.2), "MISSILE")
 		# crosshair
 		var rc := Color(1.0, 0.76, 0.29, 0.85)
@@ -1101,7 +1106,7 @@ func draw_marks(c:Control) -> void:
 		c.draw_rect(tb, Color(0.1, 0.12, 0.18, 0.8))
 		c.draw_rect(Rect2(tb.position, Vector2(220 * spc.thr, 10)), GOLD)
 		draw_text(c, tb.position + Vector2(110, -6), "THROTTLE  W/S · RT/LT", DIM, 12, true)
-		var _ln2 = func(x): return x.owner == "e" and x.decoy == null
+		var _ln2 = func(x): return x.owner == "e" and x.get("at_me", true) and x.decoy == null
 		if spc.missiles.any(_ln2):
 			draw_text(c, Vector2(ctr.x, vs.y * 0.28), ctl("⚠ MISSILE LOCK · POP FLARES (Q / RB)"), BAD, 22, true)
 	elif m in ["foot", "car", "surf"]:
@@ -1246,8 +1251,14 @@ func draw_radar(c:Control) -> void:
 			var q4: Vector3 = prj.call(e.pos)
 			var col = BAD if e.hostile else (GOLD if e.quest else Color(0.7, 0.75, 0.82))
 			rmark(c, C, R, Vector2(q4.x, q4.y), col, 4, "o" if q4.z < -60 else "c", e.hostile)
+		if main.coop != null:
+			for id in main.coop.av:
+				var sh = main.coop.av[id].ship
+				if sh != null and is_instance_valid(sh) and sh.visible:
+					var qc: Vector3 = prj.call(sh.position)
+					rmark(c, C, R, Vector2(qc.x, qc.y), Color(0.45, 1.0, 0.65), 5, "d", true)
 		for ms in spc.missiles:
-			if ms.owner == "e" and ms.decoy == null and int(main.game_t * 8) % 2 == 0:
+			if ms.owner == "e" and ms.get("at_me", true) and ms.decoy == null and int(main.game_t * 8) % 2 == 0:
 				var q5: Vector3 = prj.call(ms.pos)
 				rmark(c, C, R, Vector2(q5.x, q5.y), Color(1, 0.15, 0.15), 3, "s", true)
 	else:
@@ -1291,6 +1302,14 @@ func draw_radar(c:Control) -> void:
 			if m == "foot" and sf.car != null and is_instance_valid(sf.car):
 				rmark(c, C, R, prj2.call(sf.car_p.x, sf.car_p.z), Color(0.45, 0.95, 1.0), 5, "c", false, "c")
 			rmark(c, C, R, prj2.call(sf.sp.x, sf.sp.z), Color(1, 0.76, 0.23), 6, "d", true)
+		if main.coop != null:
+			for id in main.coop.av:
+				var a: Dictionary = main.coop.av[id]
+				for key in ["hero", "car", "sship"]:
+					var n2 = a[key]
+					if n2 != null and is_instance_valid(n2) and n2.visible:
+						rmark(c, C, R, prj2.call(n2.global_position.x, n2.global_position.z), Color(0.45, 1.0, 0.65), 5, "d", true)
+						break
 		if sf.waypoint != null:
 			rmark(c, C, R, prj2.call(sf.waypoint.x, sf.waypoint.z), Color(1, 1, 1), 6, "d", true)
 		if m == "surf" and sf.sp.y > 230:
@@ -1375,6 +1394,7 @@ func show_title() -> void:
 			var go = func(): main.start_game(false)
 			intro_crawl(go)
 		row.add_child(btn("New game", _ln4, true, not Game.has_save()))
+		row.add_child(btn("Co-op", open_coop))
 		row.add_child(btn("Settings", open_settings))
 		var _ln5 = func(): Sfx.quit_game()
 		row.add_child(btn("Quit", _ln5))
@@ -1393,6 +1413,92 @@ func show_title() -> void:
 		content.add_child(btn("Pilot guide", guide))
 	open("title", "", b)
 	ov.get_child(0).color = Color(0, 0.01, 0.03, 0.35)
+
+## Co-op: host a game from this computer, or join a friend's by their address.
+func coop_field(t:String, val:String, hint:String) -> LineEdit:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	var l := lbl(t, 17, DIM, false)
+	l.custom_minimum_size = Vector2(150, 0)
+	h.add_child(l)
+	var e := LineEdit.new()
+	e.text = val
+	e.placeholder_text = hint
+	e.custom_minimum_size = Vector2(320, 38)
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	e.add_theme_font_size_override("font_size", px(18))
+	h.add_child(e)
+	content.add_child(h)
+	return e
+
+func open_coop() -> void:
+	var in_title: bool = main.mode == "title"
+	var b = func():
+		if Net.active:
+			content.add_child(lbl("You're in a co-op game%s." % (" (hosting)" if Net.is_host else ""), 20, GOLD))
+			for id in Net.peers:
+				note("%s · %s" % [Net.pname(id), main.coop.where(id)])
+			if Net.peers.is_empty():
+				note("Nobody else is here yet. Your friend types your Tailscale address and presses Join.")
+			var _lv = func():
+				Net.leave()
+				toast("You left co-op. You can keep playing.", "w")
+				close_all()
+			content.add_child(btn("Leave co-op", _lv, true, true))
+			return
+		if Net.joining:
+			content.add_child(lbl("Connecting...", 20, GOLD))
+			var _cx = func():
+				Net.leave()
+				open_coop()
+			content.add_child(btn("Cancel", _cx, true, true))
+			return
+		note("Play together for free. One of you hosts; the others join with the host's address.")
+		note("Over the internet, install Tailscale (free) on both computers, sign in to the same Tailscale account or tailnet, and use the host's Tailscale address (it starts with 100.). On the same Wi-Fi you can use the local address instead.")
+		var nm := coop_field("Your name", str(Game.cfg.get("coop_name", Net.default_name())), "Pilot name")
+		var ip := coop_field("Host address", str(Game.cfg.get("coop_ip", "")), "e.g. 100.101.102.103")
+		var keep = func():
+			Game.cfg.coop_name = nm.text.strip_edges()
+			Game.cfg.coop_ip = ip.text.strip_edges()
+			Game.save_settings()
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 10)
+		var _host = func():
+			keep.call()
+			var err: String = Net.host(nm.text)
+			if err != "":
+				toast(err, "b")
+				return
+			if in_title:
+				close_all()
+				main.start_game(Game.has_save())
+			else:
+				close_all()
+			toast("Hosting co-op on port %d. Tell your friend your Tailscale address." % Net.PORT, "g")
+		var _join = func():
+			keep.call()
+			var err: String = Net.join(ip.text, nm.text)
+			if err != "":
+				toast(err, "b")
+				return
+			open_coop()
+		row.add_child(btn("Host game" if in_title else "Host this game", _host, true, true))
+		if in_title:
+			row.add_child(btn("Join game", _join, true))
+		content.add_child(row)
+		if in_title:
+			note("Hosting continues your saved game (or starts a new one). Joining puts you in the host's galaxy with a separate co-op pilot, so your own save is untouched.")
+		else:
+			note("To join someone else's game, quit to the title screen and use Co-op there.")
+		var _back = func():
+			if in_title:
+				show_title()
+			else:
+				open_pause()
+		var brow := HBoxContainer.new()
+		brow.add_child(btn("Back", _back))
+		content.add_child(brow)
+	open("coop", "Co-op", b)
 
 func hide_title() -> void:
 	ov.get_child(0).color = Color(0, 0.01, 0.03, 0.72)
@@ -1421,6 +1527,7 @@ func open_pause() -> void:
 			toast("Game saved.", "g")
 		v.add_child(btn("Save game", _cb2))
 		v.add_child(btn("Settings", open_settings))
+		v.add_child(btn("Co-op (playing with friends)", open_coop))
 		var _cb3 = func():
 			close_all()
 			toggle_help()

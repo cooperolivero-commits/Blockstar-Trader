@@ -32,6 +32,7 @@ var gal = []          # star systems
 var st = {}           # settlement id -> settlement dict
 var s = {}            # the saved player state
 var main = null        # set by main.gd
+var slot := ""         # "" for the normal save, "coop_<seed>" while playing in someone else's galaxy
 var cfg = {"mus": true, "sfx": true, "mv": 0.7, "sv": 0.8, "sens": 1.0, "radar": true, "dn": true, "gfx": "high", "retro": 1}
 var core_sys := 0
 var core_st := ""
@@ -269,8 +270,9 @@ func route_to(target:int) -> Array:
 	return []
 
 # ------------------------------------------------------------------ player state
-func new_game() -> void:
-	var seed_v = randi() % 900000 + 1000
+func new_game(seed_v:int = -1) -> void:
+	if seed_v < 0:
+		seed_v = randi() % 900000 + 1000
 	gen_galaxy(seed_v)
 	s = {"ver": SAVE_VER, "seed": seed_v, "bounty": {}, "cheats": {}, "boots": false, "boots_fuel": 1.0, "focus": 100.0, "skim": "drifter", "skims": {"drifter": true}, "powers": [], "credits": 3000, "ship": "sparrow", "fuel": 6, "hull": 60, "up": {"eng": 0, "shd": 0, "gun": 0, "hold": 0, "tank": 0, "rack": 0},
 		"mis": 4, "flr": 6, "cargo": {}, "sys": core_sys, "docked": core_st, "karma": 0, "wanted": {}, "fac": "", "facjobs": 0,
@@ -279,13 +281,16 @@ func new_game() -> void:
 	s.hull = stats().hull
 	save()
 
+func save_path() -> String:
+	return SAVE_PATH if slot == "" else "user://%s.json" % slot
+
 func has_save() -> bool:
-	return FileAccess.file_exists(SAVE_PATH)
+	return FileAccess.file_exists(save_path())
 
 func load_game() -> bool:
 	if not has_save():
 		return false
-	var f = FileAccess.open(SAVE_PATH, FileAccess.READ)
+	var f = FileAccess.open(save_path(), FileAccess.READ)
 	if f == null:
 		return false
 	var data = JSON.parse_string(f.get_as_text())
@@ -311,7 +316,7 @@ func load_game() -> bool:
 func save() -> void:
 	if s.is_empty():
 		return
-	var f = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	var f = FileAccess.open(save_path(), FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(s))
 		f.close()

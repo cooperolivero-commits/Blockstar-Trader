@@ -5,6 +5,7 @@ extends Node
 const SpaceWorld = preload("res://scripts/space.gd")
 const SurfaceWorld = preload("res://scripts/surface.gd")
 const UIScript = preload("res://scripts/ui.gd")
+const CoopScript = preload("res://scripts/coop.gd")
 
 var mode = "title"        # title, space, surf, land, lift, pad, foot, car, dead
 var cur_st = null          # settlement dict while on a planet
@@ -16,6 +17,7 @@ var sky_mat: ProceduralSkyMaterial
 var space
 var surf
 var ui
+var coop
 var mouse = Vector2.ZERO  # mouse motion this frame
 var fade := 0.0
 var fade_cb: Callable
@@ -83,6 +85,9 @@ func _ready() -> void:
 	ui = UIScript.new()
 	ui.main = self
 	add_child(ui)
+	coop = CoopScript.new()
+	coop.main = self
+	add_child(coop)
 	var _ln1 = func(t, k): ui.toast(t, k)
 	Game.toast.connect(_ln1)
 	var _ln2 = func(): ui.refresh()
@@ -218,7 +223,13 @@ func apply_gfx() -> void:
 
 # ------------------------------------------------------------------ flow
 func restart_game() -> void:
-	var go = func(): start_game(false)
+	if Net.is_host:
+		ui.toast("Stop hosting co-op before restarting, or your friends' galaxy won't match yours.", "w")
+		return
+	# a guest restarts as a fresh pilot in the same co-op galaxy; the solo save is left alone
+	var seed_v: int = int(Game.s.get("seed", -1)) if Game.slot != "" else -1
+	var slot: String = Game.slot
+	var go = func(): start_game(false, seed_v, slot)
 	ui.intro_crawl(go)
 
 func cheat_spawn() -> void:
@@ -228,11 +239,12 @@ func cheat_spawn() -> void:
 	elif on_planet():
 		surf.cheat_spawn_foes()
 
-func start_game(load_save:bool) -> void:
+func start_game(load_save:bool, seed_v:int = -1, slot:String = "") -> void:
+	Game.slot = slot
 	if load_save and Game.load_game():
 		pass
 	else:
-		Game.new_game()
+		Game.new_game(seed_v)
 	ui.hide_title()
 	# start landed at the docked settlement
 	var se: Dictionary = Game.st[Game.s.docked]
@@ -241,10 +253,21 @@ func start_game(load_save:bool) -> void:
 	enter_settlement(se, "pad")
 	ui.toast("Welcome to %s. Press H (or D-pad up) any time for controls." % se.name, "g")
 
+## Joined a co-op game: play in the host's galaxy with a separate co-op save for that galaxy.
+func start_coop_guest(seed_v:int) -> void:
+	var slot := "coop_%d" % seed_v
+	Game.slot = slot
+	var have := Game.has_save()
+	if mode == "title":
+		ui.close_all()
+		start_game(have, seed_v, slot)
+
 func on_planet() -> bool:
 	return mode in ["surf", "land", "lift", "pad", "foot", "car"]
 
 func set_mode(m:String) -> void:
+	if mode == "space" and m != "space" and space != null:
+		space.handoff()
 	mode = m
 	Sfx.set_boost(0.0)
 	ui.on_mode(m)
