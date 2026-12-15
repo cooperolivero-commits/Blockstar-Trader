@@ -52,6 +52,40 @@ static func locomotion(p:Dictionary, ph:float, v:float, run:float, t:float, seed
 	p.sR += 0.049 * shift * idle
 	p.sL -= 0.049 * shift * idle
 	p.lift = breath * 0.013 * idle
+	if Vox.Swing.intensity == 0: return
+	# Accent the passing foot, then snap the toe out ahead of contact.
+	var amount: float = Vox.Swing.intensity
+	var beat := TAU * Time.get_ticks_msec() * 0.001 + 0.18 * sin(seed_v)
+	var rocking := sin(beat)
+	var press := pow(maxf(0, -cos(beat * 2.0)), 1.3) * idle
+	var spring := sin(beat * 2.0 - 0.8)
+	var kick := sin(ph - 0.4)
+	var roll := (rocking * idle + kick * v) * amount
+	var crouch := amount * press
+	# On the offbeat the free heel comes up while the other leg carries the weight.
+	var heel_r := pow(maxf(0, cos(beat - 0.13)), 4) * idle * amount
+	var heel_l := pow(maxf(0, -cos(beat - 0.13)), 4) * idle * amount
+	p.hR -= 0.34 * heel_r
+	p.hL -= 0.34 * heel_l
+	p.kR += 0.65 * heel_r
+	p.kL += 0.65 * heel_l
+	p.hR -= 0.31 * crouch + amount * (0.47 * right + 0.17 * wave) * v
+	p.hL -= 0.31 * crouch + amount * (0.47 * left - 0.17 * wave) * v
+	p.kR += 0.62 * crouch + amount * 0.46 * right * v
+	p.kL += 0.62 * crouch + amount * 0.46 * left * v
+	p.bob += amount * (0.086 * cos(2.0 * ph - 0.5) * v - 0.047 * press)
+	p.lift += amount * (0.027 * spring * idle + 0.052 * absf(pass_phase) * v)
+	p.tx += amount * (0.11 * press - 0.044 * spring * idle)
+	p.ty -= roll * 0.18
+	p.tz += amount * 0.089 * (pass_phase * v + sin(beat - 0.42) * idle)
+	p.nx += amount * 0.115 * (spring * idle + v * sin(2 * ph - 0.7))
+	p.ny += 0.14 * roll
+	p.sR += 0.53 * roll
+	p.sL -= 0.53 * roll
+	p.eR -= amount * (0.36 + 0.26 * cos(beat - 0.6) * idle) + 0.19 * roll
+	p.eL -= amount * (0.36 - 0.26 * cos(beat - 0.6) * idle) - 0.19 * roll
+	p.zR += amount * (0.19 + 0.13 * spring * idle) + 0.13 * roll
+	p.zL += amount * (0.19 + 0.13 * spring * idle) - 0.13 * roll
 
 ## Airborne: knees tucked, arms out for balance
 static func airborne(p:Dictionary, vy:float) -> void:
@@ -71,11 +105,22 @@ static func airborne(p:Dictionary, vy:float) -> void:
 	p.tx = 0.14 * rise
 	p.nx = -0.14 * up
 	p.ty = 0.15 * rise
+	var accent: float = Vox.Swing.intensity
+	p.lift = accent * (up * 0.12 - hang * 0.06)
+	p.hR -= 0.52 * hang * accent
+	p.kR += 0.68 * hang * accent
+	p.sL -= 0.74 * accent * rise
+	p.sR += 0.57 * accent * rise
+	p.tz = 0.21 * accent * up
 	p.bob = 0.0
 
 ## Landing squash (k = 1 just landed .. 0 recovered)
 static func land(p:Dictionary, k:float) -> void:
-	k = smoothstep(0.0, 0.84, k)
+	var rebound: float = Vox.Swing.intensity * sin(k * PI * 2.0)
+	p.lift += 0.071 * rebound
+	p.zL += 0.25 * rebound
+	p.zR += 0.25 * rebound
+	k = smoothstep(0.0, 0.84, k) * (1.0 + 0.26 * Vox.Swing.intensity)
 	p.nx -= 0.12 * k
 	p.sR += 0.26 * k
 	p.sL += 0.26 * k

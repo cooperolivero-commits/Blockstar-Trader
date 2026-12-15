@@ -138,8 +138,9 @@ func build_system(i:int) -> void:
 	nav_city = ""
 	sys_i = i
 	Game.s.sys = i
+	Vox.Swing.intensity = 1.0 if Game.in_honk() else 0.0
 	var sy: Dictionary = Game.gal[i]
-	var scol: int = D.STARS[sy.star].c
+	var scol: int = 0xff66ad if i == Game.honk_id else D.STARS[sy.star].c
 	star_node = Node3D.new()
 	star_node.add_child(voxel_star(2600.0, scol))
 	var halo := MeshInstance3D.new()
@@ -192,6 +193,8 @@ static func c2i(c:Color) -> int:
 func voxel_planet(pl:Dictionary, R:float, pt:Dictionary) -> Node3D:
 	var key: String = "%d_%d_%s" % [int(pl.seed), int(R), pl.type]
 	var meshes: Array
+	if pl.has("candy"):
+		key += "_honk"
 	if planet_cache.has(key):
 		meshes = planet_cache[key]
 	else:
@@ -240,6 +243,19 @@ func voxel_planet(pl:Dictionary, R:float, pt:Dictionary) -> Node3D:
 						em = false
 					if d > top:
 						continue
+					if pl.has("candy"):
+						# Frosting spirals, confetti diamonds and pickle stripes.
+						var a := atan2(v.z, v.x)
+						var stripe := sin(14.0 * v.y + 4.0 * a)
+						if pl.i == 1:
+							stripe = cos(16 * a) * sin(21 * v.y)
+						elif pl.i == 2:
+							stripe = sin(9 * a + 1.5 * sin(v.y * 8))
+						if stripe > 0.60:
+							col = col.lerp(D.col(c[3]), 0.76)
+						if D.ih(x,y,z,36) < 0.033:
+							col = D.col(pt.b[(x+y+z)%6])
+							em = true
 					# darker blocks underneath read as cliffs/shore edges
 					if d < top - cell:
 						col = col.darkened(0.25)
@@ -372,6 +388,8 @@ func planet_node(pl:Dictionary) -> Node3D:
 	var n := Node3D.new()
 	var R: float = pl.R
 	var pt: Dictionary = D.PT[pl.type]
+	if pl.has("candy"):
+		pt = Game.candy_palette(pl.type, pl.candy)
 	n.add_child(voxel_planet(pl, R, pt))
 	if pl.type in ["core", "terran", "ocean", "ice", "jungle"]:
 		var clouds := Vox.Acc.new()
@@ -404,7 +422,7 @@ func planet_node(pl:Dictionary) -> Node3D:
 			var dist := R * (gen.randf_range(1.38, 1.61) if i % 3 else gen.randf_range(1.72, 2.03))
 			var span := R * gen.randf_range(0.012, 0.052)
 			var p := Vector3(cos(a) * dist, gen.randf_range(-0.018, 0.018) * R, sin(a) * dist)
-			Vox.box(belt, p, Vector3(span, span * 0.48, span), [pt.c[1], 0xe9d6be, 0x95afc8][i % 3], true)
+			Vox.box(belt, p, Vector3(span, span * 0.48, span), (pt.b[i % 6] if pl.has("candy") else [pt.c[1], 0xe9d6be, 0x95afc8][i % 3]), true)
 		var arc := Vox.mi([Vox.to_mesh(belt), null], n, false)
 		arc.rotation = Vector3(0.34, 0, 0.22)
 		var turn := arc.create_tween().set_loops()

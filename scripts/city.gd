@@ -9,6 +9,22 @@ extends RefCounted
 ## points for wandering) and sf.street_nodes / street_adj (graph for people and traffic).
 
 var sf
+var chorus := []
+var section := 0
+
+func choose_section(i:int) -> void:
+	if chorus.is_empty(): return
+	section = i
+	acc = chorus[i][0]
+	em = chorus[i][1]
+
+func gather_signs(first:int) -> void:
+	if chorus.is_empty(): return
+	var group: Node3D = chorus[section][2]
+	for child in sf.root.get_children().slice(first):
+		if child is Node3D:
+			child.reparent(group, false)
+
 var r: RandomNumberGenerator
 var acc
 var em
@@ -46,14 +62,31 @@ func build(sf_, acc_, em_) -> void:
 	wall_cols = pt.b
 	accent = pt.acc
 	pick_style()
+	if se.sys == Game.honk_id:
+		theme = ["dome", "deco", "garden"][se.pl]
+		layout = ["radial", "grid", "organic"][se.pl]
+		win_cols = [0xffeda3, 0x65ffed, 0xff65ce, 0xbcff63]
 	make_roads()
 	split_roads()
 	paint_roads()
 	make_pads()
+	# One mesh pair per phrase, independent of the number of buildings.
+	for i in (8 if se.sys == Game.honk_id else 0):
+		var stage = Vox.Swing.new("block", PI * (i % 2) + (i / 2) * 0.22)
+		sf.root.add_child(stage)
+		chorus.append([Vox.Acc.new(), Vox.Acc.new(), stage])
+	choose_section(0)
+	var first: int = sf.root.get_child_count()
 	landmark()
+	gather_signs(first)
 	if sf.slice_due(): await sf.next_slice()
 	await place_shops()
 	await fill_lots()
+	for pair in chorus:
+		Vox.mi([Vox.to_mesh(pair[0]), Vox.to_mesh(pair[1])], pair[2])
+	chorus.clear()
+	acc = acc_
+	em = em_
 	street_lamps()
 
 func pick_style() -> void:
@@ -595,6 +628,7 @@ func height_for(st:String) -> float:
 	return big
 
 func build_style(st:String, lot:Dictionary) -> void:
+	choose_section(posmod(roundi(lot.c.x / 24) + roundi(lot.c.y / 21) * 3, 8))
 	var b = begin(lot)
 	var w: float = lot.w
 	var d: float = lot.d
@@ -632,6 +666,18 @@ func build_style(st:String, lot:Dictionary) -> void:
 			hmax = s_stilt(w, d, col)
 		"bunker":
 			hmax = s_bunker(w, d, col)
+	if not chorus.is_empty() and st in ["slab", "tower", "hab", "zig", "spire"]:
+		var top := 0.0
+		for solid in acc.solids:
+			top = maxf(top,solid.end.y)
+		# Spring necks and pom-poms above the skyline.
+		for j in 6:
+			var dx := 0.57 * sin(j * 1.4)
+			Vox.box(acc,Vector3(dx-0.64,top-2+j*0.85,-0.64),Vector3(1.28,0.85,1.28),0xfff9bf if j%2 else pt.acc,true)
+		for j in 5:
+			var rad := 2.4 - 0.62 * absf(j-2)
+			facet(em if j == 2 else acc,Vector3(-rad,top+3.1+j*0.79,-rad),Vector3(rad*2,0.79,rad*2),win_cols[(section + j) % win_cols.size()])
+		hmax = top + 7
 	if st in ["spire", "slab", "tower", "works"]:
 		var strip: int = 0x71e8fa if lot.c.x > 0 else 0xffb95a
 		if se.hub != "":
@@ -1112,6 +1158,8 @@ func place_shops() -> void:
 		build_shop(k, lot)
 
 func build_shop(kind:String, lot:Dictionary) -> void:
+	choose_section(posmod(SHOP_ORDER.find(kind), 8))
+	var first: int = sf.root.get_child_count()
 	var b = begin(lot)
 	var w: float = lot.w
 	var d: float = lot.d
@@ -1178,6 +1226,25 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 		var half := 5.85 - absf(2 - i) * 0.51
 		Vox.box(acc, Vector3(-half, 4.12 + i * 0.38, front_z - 0.55), Vector3(half * 2, 0.38, 0.6), ink, true)
 	Vox.box(em, Vector3(-4.8, 6.02, front_z - 0.56), Vector3(9.6, 0.1, 0.1), c)
+	if not chorus.is_empty():
+		# Each storefront wears a different hat above a pair of googly eyes.
+		var face := -d * 0.5
+		var ink_eye := 0x211532
+		var brim := h + 2.2
+		var hat: int = pt.b[(SHOP_ORDER.find(kind) + 1) % 6]
+		for side in [-1,1]:
+			var x: float = side * 1.47
+			Vox.box(acc,Vector3(x-1.18,h-1,face-0.28),Vector3(2.36,3.15,2.4),ink_eye,true)
+			Vox.box(em,Vector3(x-1.03,h-0.88,face-0.34),Vector3(2.06,2.88,0.09),0xfff4cc,true)
+			Vox.box(acc,Vector3(x-0.57-side*0.29,h-0.53,face-0.47),Vector3(1.14,1.89,0.2),ink_eye,true)
+			Vox.box(em,Vector3(x-0.38-side*0.29,h+0.65,face-0.49),Vector3(0.39,0.41,0.05),0xffffff,true)
+		facet(acc, Vector3(-4.1,brim,face-1.1),Vector3(8.2,0.53,5.1),ink_eye)
+		for j in 5:
+			var hw: float = 2.84 - j * [0.43,0.12,0.29][int(se.pl)]
+			var dx := sin(float(j)*0.52) * (1.0 if kind == "market" else -1.0)
+			facet(acc,Vector3(dx-hw,brim+0.53+j*0.58,face+1.2-hw*0.65),Vector3(hw*2,0.58,hw*1.3),hat if j%2 else 0xffcb36)
+		facet(em, Vector3(-0.32,brim+3.43,face+0.7),Vector3(1.1,0.95,1.1),0xff5289)
+		mark_rot(lot.c + Vector2(b.z.x,b.z.z)*(face+1.4),lot.ang,8.2,5.1,brim+4.4,true)
 	# the counter across the back, shopkeeper behind it
 	var cz = d / 2 - 4.2
 	facet(acc, Vector3(-4, 0, cz), Vector3(8, 1.1, 1.2), D.shade(accent, 0.8))
@@ -1199,6 +1266,7 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	sf.doors.append({"kind": kind, "pos": counter_front, "name": sf.shop_name(kind), "front": front, "keeper": keeper, "face": fwd})
 	sf.shop_rooms.append({"kind": kind, "c": lot.c, "basis": b, "w": w, "d": d, "keeper": keeper, "face": fwd, "to_w": to_w, "h": h})
 	put_sign(front + Vector3(0, 5.06, 0) - fwd * 1.405, fwd, sf.shop_name(kind).to_upper(), c)
+	gather_signs(first)
 	# things to use inside
 	var props = {"cantina": [[Vector3(w / 2 - 1.5, 0, d / 2 - 4.4), "jukebox", "Play the jukebox"], [Vector3(-2.5, 0, cz - 1.0), "drink", "Order a drink (5 cr)"],
 			[Vector3(-w / 2 + 4, 0, -d / 2 + 5.4), "seat", "Sit down"], [Vector3(w / 2 - 4, 0, -d / 2 + 5.4), "seat", "Sit down"]],

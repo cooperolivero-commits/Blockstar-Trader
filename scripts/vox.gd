@@ -1,5 +1,6 @@
 class_name Vox
 extends RefCounted
+const Swing = preload("res://scripts/swing.gd")
 ## Voxel mesher + every procedural model in the game (people, outfits, ships, props, weapons, skimmer).
 
 const EM := 16777216
@@ -506,7 +507,9 @@ static func person(head:Array, torso_m:Array, arm_m, leg_mR, leg_mL, tints:Array
 	var tm = func(i): return tints[i] if (tints.size() > i and tints[i] != null) else null
 	var torso := Node3D.new()
 	torso.position = Vector3(0, TORSO_Y, 0)
-	g.add_child(torso)
+	var pivot = Swing.new()
+	g.add_child(pivot)
+	pivot.add_child(torso)
 	add_geo(torso, torso_m, tm.call(1), 0.0, TORSO_S)
 	var headp := Node3D.new()
 	headp.position = Vector3(0, 0.62 * TORSO_S.y + 0.02, 0)
@@ -525,7 +528,7 @@ static func person(head:Array, torso_m:Array, arm_m, leg_mR, leg_mL, tints:Array
 	for k in 2:
 		var l := Node3D.new()
 		l.position = Vector3(0.1 * (1.0 if k == 0 else -1.0), HIP_Y, 0)
-		g.add_child(l)
+		pivot.add_child(l)
 		joints.append(rig_limb(l, legs[k], tm.call(4 + k), LEG_S))
 		parts.append(l)
 	g.set_meta("parts", parts)
@@ -1073,7 +1076,9 @@ static func ship(v:Dictionary, scale:float = 1.0) -> Node3D:
 	var d = ship_mesh(v)
 	var g := Node3D.new()
 	var inner := Node3D.new()
-	g.add_child(inner)
+	var shim = Swing.new("ship")
+	g.add_child(shim)
+	shim.add_child(inner)
 	mi(d.m, inner)
 	var flames := []
 	for e in d.engines:
@@ -1120,12 +1125,13 @@ static func orient(g:Node3D, b:Basis) -> void:
 	g.basis = b.orthonormalized().scaled(Vector3(sc, sc, sc))
 
 static func set_thrust(g:Node3D, k:float) -> void:
+	g.set_meta("swing_power", k)
 	var t = Time.get_ticks_msec() * 0.03
 	var i := 0
 	for f in g.get_meta("flames"):
 		var fl = 0.9 + sin(t + (i / 2) * 1.7) * 0.075 + sin(t * 0.45) * 0.045
 		var is_core: bool = f.has_meta("core")
-		var Lz = (0.3 + k * 9.0) * fl * (0.5 if is_core else 0.6)
+		var Lz = (0.3 + k * 9.0) * fl * (0.5 if is_core else 0.6) * (1.0 + 0.21 * Swing.intensity * sin(t * 0.418879))
 		var wd = (0.45 if is_core else 1.1) * (1.0 + minf(k, 2.0) * 0.12)
 		f.scale = Vector3(wd, wd, Lz)
 		# the flame's front face sits exactly on the nozzle
@@ -1618,7 +1624,9 @@ static func skim_model(id:String, paint:int = -1) -> Node3D:
 	var g := Node3D.new()
 	var body_n = mi(meshes, null)
 	body_n.name = "body"
-	g.add_child(body_n)
+	var shim = Swing.new("ride")
+	g.add_child(shim)
+	shim.add_child(body_n)
 	var thr := []
 	for i in noz.size():
 		var nv: Vector3 = noz[i]
@@ -1652,7 +1660,7 @@ static func skim_thrust(g:Node3D, k:float, boost:float, t:float) -> void:
 		if core:
 			L *= 0.6
 		L *= 0.85 + sin(t * 40.0 + f.position.x * 9.0 + (2.0 if core else 0.0)) * 0.15
-		var w = 1.0 + boost * 0.35
+		var w = 1.0 + boost * 0.35 + 0.12 * Swing.intensity * sin(t * TAU * 2.0)
 		f.scale = Vector3(w, w, L)
 		f.position.z = float(f.get_meta("z0")) - L * 0.5
 		if not core:

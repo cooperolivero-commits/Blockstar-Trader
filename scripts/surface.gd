@@ -152,6 +152,8 @@ func build(s_:Dictionary) -> void:
 	clear()
 	se = s_
 	pt = D.PT[se.pt]
+	if se.get("sys",-1) == Game.honk_id and se.kind == "city":
+		pt = Game.candy_palette(se.pt, se.pl)
 	r = D.rng(int(se.seed))
 	N = {"village": 3, "city": 6, "capital": 6, "core": 9}.get(se.kind, 6)
 	size = N * CELL + STREET
@@ -460,7 +462,19 @@ func landscape_details() -> void:
 			if y < sea_y:
 				continue
 			var pos := Vector3(p.x, y, p.y)
-			if not ocean and not pt.trees.is_empty() and j < 5:
+			if se.sys == Game.honk_id and j < 2:
+				# Oversized striped candy trees with a scooped crown.
+				var high := 8 + j * 3
+				for band in high:
+					Vox.box(rocks, pos + Vector3(-0.51, band-0.2, -0.51), Vector3(1.02,1,1.02), 0xfff9da if band%2 else pt.acc)
+				var tint: int = pt.b[posmod(int(p.x),pt.b.size())]
+				for layer in 7:
+					var rad := 1.0 + sqrt(9.0 - pow(layer - 3.0,2))
+					var at := pos + Vector3(0,high-0.2+layer,0)
+					Vox.box(rocks, at - Vector3(rad,0,rad*0.62),Vector3(rad*2,1,rad*1.24), tint)
+					Vox.box(rocks, at - Vector3(rad*0.62,0,rad),Vector3(rad*1.24,1,rad*2), tint if layer % 3 else 0xffedab)
+				mark(p.x-0.51,p.y-0.51,1.02,1.02,y+high+7)
+			elif not ocean and not pt.trees.is_empty() and j < 5:
 				trees.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * gen.randf_range(0.85, 1.9)), pos))
 				mark(p.x - 0.3, p.y - 0.3, 0.6, 0.6, y + 4.0)
 			else:
@@ -2919,8 +2933,10 @@ func update_npcs(dt:float) -> void:
 			pose.kL = 0.4
 		elif n.kind in ["giver", "patient", "captive", "keeper", "patron"] and dme < 6.0 and not moving:
 			# talkative: gesture while the player is near
-			var beat: float = main.game_t * 2.4 + float(n.ph)
+			var beat: float = main.game_t * lerpf(2.4, TAU, Vox.Swing.intensity) + float(n.ph)
 			var gesture := smoothstep(-0.4, 0.4, sin(beat * 0.37))
+			pose.sR += 0.33 * Vox.Swing.intensity * cos(beat - 0.5)
+			pose.tz += 0.08 * Vox.Swing.intensity * sin(beat)
 			pose.sL -= gesture * (0.58 + sin(beat) * 0.22)
 			pose.eL -= gesture * 0.94
 			pose.zL += gesture * 0.19

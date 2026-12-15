@@ -2348,6 +2348,11 @@ func draw_galaxy(c:Control) -> void:
 		var p = gal_px(sy, sz)
 		var col = [Color(0.5, 0.9, 0.6), Color(0.85, 0.9, 0.6), Color(1.0, 0.65, 0.35), Color(1.0, 0.35, 0.35)][int(sy.danger)]
 		c.draw_circle(p, 5, D.col(D.STARS[sy.star].c))
+		if sy.i == Game.honk_id:
+			c.draw_circle(p, 7, Color("ff87c5"))
+			for side in [-1,1]:
+				c.draw_circle(p+Vector2(side*2,-2),1.15,Color.BLACK)
+			c.draw_arc(p,3.8,0.35,PI-0.35,10,Color.BLACK,1.6)
 		c.draw_arc(p, 8, 0, TAU, 16, col, 1.5)
 		var fac := ""
 		for pl in sy.planets:

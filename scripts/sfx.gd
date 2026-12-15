@@ -201,6 +201,8 @@ func _process(dt:float) -> void:
 func music(k:String) -> void:
 	if forced_t > 0.0:
 		return
+	if k.begins_with("honk_") and not songs.has(k):
+		songs[k] = load("res://music/%s.res" % k)
 	want = k
 
 var forced_t := 0.0
@@ -452,6 +454,8 @@ func parse_bar(txt:String) -> Array:
 	return out
 
 func render_song(k:String) -> PackedFloat32Array:
+	if k.begins_with("honk_"):
+		return parade(k)
 	var so: Dictionary = SONGS[k]
 	var spb = 60.0 / so.bpm / 4.0
 	var bars := 0
@@ -527,4 +531,85 @@ func render_song(k:String) -> PackedFloat32Array:
 	var dl = int(0.3 * MRATE)
 	for i in range(dl, buf.size()):
 		buf[i] += buf[i - dl] * 0.25
+	return buf
+
+# Three short scores in swung eighths. Lead phrases are relative to the tonic.
+# Eight bars of melody, an answering section, then a harmonized reprise.
+const PARADE = {
+	"honk_ground": { # The Boingburg Stomp
+		"bpm":120, "key":41, "swing":0.30, "chords":[0,0,5,5,0,9,2,7],
+		"riff":[
+			[0,4,7,9,12,-99,7,4],[2,3,4,-99,7,4,0,-99],
+			[5,9,12,-99,14,12,9,5],[9,-99,12,14,15,14,12,-99],
+			[16,12,7,4,0,-99,4,7],[9,13,16,-99,19,16,13,9],
+			[14,-99,9,6,2,6,9,12],[11,9,7,-99,2,4,5,6]],
+		"reply":[[16,-99,12,7,9,-99,7,-99],[4,7,9,10,12,-99,4,-99],
+			[9,-99,12,-99,17,16,14,12],[9,8,9,-99,5,-99,7,9]]},
+	"honk_space": { # Balloons in Orbit
+		"bpm":90, "key":38, "swing":0.14, "chords":[0,4,5,7,0,9,5,7],
+		"riff":[
+			[12,-99,-99,7,9,-99,4,-99],[11,-99,8,11,14,-99,-99,-99],
+			[17,-99,16,14,12,-99,9,-99],[11,14,-99,19,-99,17,14,-99],
+			[16,-99,12,-99,7,9,12,-99],[13,-99,16,19,21,-99,16,-99],
+			[17,-99,-99,12,9,-99,5,9],[7,11,14,-99,19,-99,11,-99]],
+		"reply":[[0,7,12,-99,16,-99,19,-99],[20,-99,16,-99,14,11,8,-99],
+			[9,-99,5,9,12,-99,-99,17],[14,-99,11,-99,7,-99,2,-99]]},
+	"honk_fight": { # Panic at the Kazooport
+		"bpm":160, "key":39, "swing":0.20, "chords":[0,0,5,7,0,8,5,7],
+		"riff":[
+			[0,0,3,7,12,11,12,7],[3,6,7,-99,15,14,12,10],
+			[5,8,12,17,12,8,5,6],[7,11,14,-99,19,17,14,11],
+			[12,7,3,0,3,7,10,12],[8,12,15,20,19,15,12,8],
+			[17,15,12,8,5,8,12,17],[19,-99,14,11,7,5,3,2]],
+		"reply":[[12,12,-99,15,19,18,19,-99],[7,3,0,7,12,-99,10,7],
+			[8,8,12,-99,17,15,12,8],[11,14,19,23,19,14,11,7]]}
+}
+
+func parade(k:String) -> PackedFloat32Array:
+	var score: Dictionary = PARADE[k]
+	var orbit := k == "honk_space"
+	var chase := k == "honk_fight"
+	var beat := 60.0 / float(score.bpm)
+	var buf := PackedFloat32Array()
+	var length := roundi(96 * beat * MRATE)
+	buf.resize(length + MRATE * 2)
+	for bar in 24:
+		if abort: return buf
+		var part := floori(bar / 8.0)
+		var index := bar % (4 if part == 1 else 8)
+		var phrase: Array = score.reply[index] if part == 1 else score.riff[index]
+		var chord: int = score.chords[index]
+		var root: int = score.key + chord
+		var third := 3 if chase and chord in [0,5] else 4
+		for step in 8:
+			var t: float = (bar*4 + step*0.5 + (score.swing*0.5 if step%2 else 0.0)) * beat
+			var j := roundi(t * MRATE)
+			if step%2 == 0:
+				var bass := mf(root + (7 if step%4 == 2 else 0))
+				voice(buf,MRATE,j,"tri",bass*1.16,bass,beat*0.77,0.41,0.009)
+				if step%4 == 0:
+					voice(buf,MRATE,j,"sin",140,47,0.16,0.48 if not orbit else 0.23)
+				elif not orbit:
+					voice(buf,MRATE,j,"hp",1400,980,0.11,0.19)
+			else:
+				for tone in [third,7,10]:
+					var hz := mf(root+12+tone)
+					voice(buf,MRATE,j,"sq",hz,hz,beat*0.21,0.048,0.004,0.0,false,1650)
+				voice(buf,MRATE,j,"hp",6400,5300,0.05,0.085)
+			var note: int = phrase[step]
+			if note == -99: continue
+			var f := mf(score.key+24+note)
+			var dur := beat * (0.8 if step<7 and phrase[step+1]==-99 else 0.35)
+			var scoop := 0.80 if step == 0 or step == 5 else 1.0
+			voice(buf,MRATE,j,"sin" if orbit else "tri",f*scoop,f,dur,0.29,0.007,6.0,true)
+			voice(buf,MRATE,j,"sin" if orbit else "saw",f*2.01,f*2.0,dur*0.56,0.085,0.006,4.0,false,2200)
+			if part == 2 or chase:
+				voice(buf,MRATE,j,"sq",f*0.5,f*0.5,dur,0.076,0.005,0.0,false,1700)
+			if orbit or (bar%2==1 and step==6):
+				voice(buf,MRATE,j+roundi(beat*MRATE*0.75),"sin",f*1.5,f*1.5,beat*0.55,0.091,0.015)
+		if bar%4 == 3:
+			voice(buf,MRATE,roundi((bar*4+3.5)*beat*MRATE),"sin",170,740,beat*0.42,0.18,0.008,9.0)
+	for i in buf.size()-length:
+		buf[i] += buf[length+i]
+	buf.resize(length)
 	return buf

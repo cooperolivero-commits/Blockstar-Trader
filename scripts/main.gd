@@ -665,6 +665,9 @@ func music_pick(dt:float) -> void:
 	var fight := "fight"
 	if fac != "" and Sfx.songs.has(fac + "_fight"):
 		fight = fac + "_fight"
+	if Game.in_honk():
+		base = "honk_ground" if ground or mode == "surf" else "honk_space"
+		fight = "honk_fight"
 	Sfx.music(fight if threat_t > 0.0 else base)
 
 ## "lumen" / "umbral" when the player is in that faction's territory, else "".

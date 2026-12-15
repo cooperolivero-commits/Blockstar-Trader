@@ -168,6 +168,7 @@ func gen_galaxy(seed_v:int) -> void:
 		st[sid] = {"id": sid, "name": sy.name + " " + ["Station", "Waypoint", "Orbital", "Dock", "Exchange"][sr.randi_range(0, 4)], "sys": sy.i, "pl": pk, "pt": "station",
 			"kind": "station", "hub": "", "cap": false, "seed": sr.randi(), "orbit": sr.randf() * TAU}
 		sy.station = sid
+	add_honkadoodle()
 	# shops
 	for id in st:
 		var se3: Dictionary = st[id]
@@ -190,6 +191,47 @@ func gen_galaxy(seed_v:int) -> void:
 		if ships.is_empty():
 			ships.append("sparrow")
 		se3.ships = ships
+
+# Appended last, with no draws from the existing galaxy's random streams.
+var honk_id := -1
+var normal_ports := 0
+const CANDY = [
+	[0x5530b8, 0xff72b4, 0xffb948, 0xfff2ce, 0x62d9fa, 0x5b2470],
+	[0x2851bc, 0x42f0c1, 0x8a7aff, 0xfaffed, 0xff9fce, 0x333a87],
+	[0x9c2f86, 0xb4ee44, 0x18cba9, 0xffca49, 0xc2a5ff, 0x622298]
+]
+
+func add_honkadoodle() -> void:
+	honk_id = gal.size()
+	normal_ports = st.size()
+	var sy := {"i":honk_id, "name":"Honkadoodle", "x":50.0, "y":39.0, "star":0,
+		"danger":1, "fac":"", "planets":[], "seed":721035, "station":"honk_dock"}
+	gal.append(sy)
+	for i in 3:
+		var id := "honk_%d" % i
+		var biome: String = ["terran", "ice", "jungle"][i]
+		var pl := {"i":i, "name":["Bubblegumbo", "Sherbetbert", "Picklemoon"][i],
+			"type":biome, "R":[1430, 1250, 1580][i], "pos":[[9800,240,4200],[-15000,-210,10900],[2600,410,-25200]][i],
+			"st":[id], "ring":i != 1, "seed":739182+i*3001, "candy":i}
+		sy.planets.append(pl)
+		st[id] = {"id":id, "name":["Boingburg", "Sundae Junction", "Gherkin Heights"][i],
+			"sys":honk_id, "pl":i, "pt":biome, "kind":"city", "hub":"", "cap":false, "seed":7719+i*83}
+	st[sy.station] = {"id":sy.station, "name":"The Kazooport", "sys":honk_id,
+		"pl":0, "pt":"station", "kind":"station", "hub":"", "cap":false, "seed":37122, "orbit":2.7}
+
+func in_honk() -> bool:
+	return honk_id >= 0 and int(s.get("sys", -1)) == honk_id
+
+func candy_palette(kind:String, i:int) -> Dictionary:
+	var pt: Dictionary = D.PT[kind].duplicate(true)
+	var candy: Array = CANDY[i]
+	pt.c = candy.slice(0, 4)
+	pt.g = candy[1]
+	pt.g2 = candy[2]
+	pt.sky = candy[4]
+	pt.b = [candy[1], candy[2], candy[3], candy[4], 0xff6652, 0x61ffd6]
+	pt.acc = candy[5]
+	return pt
 
 func sys_of(i:int) -> Dictionary:
 	return gal[i]
@@ -255,6 +297,8 @@ func route_to(target:int) -> Array:
 	while q.size() > 0:
 		var a: int = q.pop_front()
 		for b in gal:
+			if b.i == honk_id and target != honk_id:
+				continue
 			if prev.has(b.i):
 				continue
 			if dist_ly(a, b.i) <= rng_ly:
@@ -644,6 +688,8 @@ func make_hunt(se:Dictionary, r:RandomNumberGenerator) -> Dictionary:
 
 func random_other_st(r:RandomNumberGenerator, se:Dictionary) -> Dictionary:
 	var ids = st.keys()
+	if se.sys != honk_id:
+		ids.resize(normal_ports)
 	for k in 40:
 		var o: Dictionary = st[ids[r.randi_range(0, ids.size() - 1)]]
 		if o.id != se.id and dist_ly(o.sys, se.sys) <= 22.0:
@@ -653,7 +699,7 @@ func random_other_st(r:RandomNumberGenerator, se:Dictionary) -> Dictionary:
 func random_sys_near(r:RandomNumberGenerator, from:int) -> int:
 	var c := []
 	for sy in gal:
-		if dist_ly(sy.i, from) <= 16.0:
+		if (sy.i != honk_id or from == honk_id) and dist_ly(sy.i, from) <= 16.0:
 			c.append(sy.i)
 	return c[r.randi_range(0, c.size() - 1)] if c.size() > 0 else from
 
