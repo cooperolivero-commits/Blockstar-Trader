@@ -311,20 +311,46 @@ func station_model() -> Node3D:
 		if k == 1: continue
 		var a2 = k * TAU / 4.0
 		var d2 = Vector3(cos(a2), 0, sin(a2))
+		# The aft spoke ends at the hull. Beyond -92 it would cut through
+		# the promenade when both meshes are visible during docking.
+		if k == 3:
+			Vox.box(acc, Vector3(-10.5, -5, -141), Vector3(21, 10, 49), 0x6a7480)
+			continue
 		for t in range(2,6):
 			var c = d2 * (30.0 + t * 20.0)
 			Vox.box(acc, c - Vector3(10.5, 5, 10.5), Vector3(21, 10, 21), 0x6a7480)
 	# Open collar around a 44 m aperture at z=30. Interior extends to z=-88.
 	for side in [-1,1]:
 		var x: float = -70 if side < 0 else 34
-		Vox.box(acc,Vector3(x,-22,-92),Vector3(36,54,121),0x45536b,true)
-		Vox.box(em,Vector3(x,18,29),Vector3(36,2,1),0x6ff0ff)
+		for i in 6:
+			var inset := i * i * 0.58
+			var mx: float = x + (5 - i if side < 0 else i) * 6
+			var nose := 29 - 0.72 * i * i
+			Vox.box(acc, Vector3(mx, -22 + inset, -92 + inset), Vector3(6, 54 - 2 * inset, nose + 92 - inset), 0x45536b if i % 2 == 0 else 0x506584, true)
+			Vox.box(em, Vector3(mx, 18 - inset * 0.45, nose), Vector3(6, 2, 0.42), 0x6ff0ff)
+			Vox.box(em, Vector3(mx + 1, -6 + inset * 0.35, nose), Vector3(4, 0.82, 0.42), 0xffb652)
 		for z in [50,85,120,155]:
 			Vox.box(em,Vector3(side*36,-9,z),Vector3(2,4,4),0x66ebff)
 	Vox.box(acc,Vector3(-34,-24,-92),Vector3(68,14,121),0x4b5975,true)
-	Vox.box(acc,Vector3(-34,16,-92),Vector3(68,24,121),0x70819b,true)
+	for i in 4:
+		Vox.box(acc, Vector3(-34 + i * 5, 16 + 6 * i, -92 + i * 3), Vector3(68 - i * 10, 6, 121 - i * 7), 0x70819b if i % 2 == 0 else 0x39465c, true)
 	Vox.box(acc,Vector3(-34,-10,-96),Vector3(68,26,4),0x39465c,true)
-	Vox.box(em,Vector3(-22,9,29),Vector3(44,1,1),0x6ff0ff)
+	# Keep the full docking clearance while stepping the fairing out from the hull.
+	for side in [-1, 1]:
+		for i in 4:
+			var x: float = side * (23.5 + i * 3)
+			var depth := 11.0 - i * 2.25
+			var height := 13.0 + i * 2.9
+			Vox.box(acc, Vector3(x - 1.5, -height, 28), Vector3(3, height * 2, depth), 0x273348 if i % 2 == 0 else 0x5a6983, true)
+			for j in 6:
+				Vox.box(em, Vector3(x - 0.62, -7.0 + j * 2.6, 28 + depth), Vector3(1.24, 0.92, 0.3), 0xffb652 if i == 0 else 0x3d839c)
+		for i in 3:
+			var y: float = side * (10 + i * 4)
+			Vox.box(acc, Vector3(-22, y - 2, 28), Vector3(44, 4, 11 - i * 3), 0x35455f if i != 1 else 0x192738, true)
+			Vox.box(em, Vector3(-21, y - 0.5, 39 - i * 3), Vector3(42, 1, 0.3), 0x6ff0ff if i == 0 else 0x265d7a)
+	for i in 4:
+		Vox.box(acc, Vector3(-9 + i * 2, 40 + i * 8, -10 + i * 2), Vector3(18 - i * 4, 8, 20 - i * 4), 0x364560, true)
+		Vox.box(em, Vector3(-8 + i * 2, 44 + i * 8, 10 - i * 2), Vector3(16 - i * 4, 1, 0.4), 0xffc476)
 	Vox.box(em, Vector3(-2, 40, -2), Vector3(4, 40, 4), 0xff4040)
 	return Vox.mi([Vox.to_mesh(acc), Vox.to_mesh(em)], null, false)
 

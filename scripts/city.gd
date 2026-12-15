@@ -636,18 +636,20 @@ func build_style(st:String, lot:Dictionary) -> void:
 		var strip: int = 0x71e8fa if lot.c.x > 0 else 0xffb95a
 		if se.hub != "":
 			strip = D.FAC[se.hub].col
+		var entry_x := -w * 0.2 if st == "works" else 0.0
+		var span := w * (0.36 if st == "works" else 0.58)
 		var face := -d / 2
-		Vox.box(acc, Vector3(-w / 2, 0, face - 0.16), Vector3(w, 4.28, 0.2), 0x253042)
-		Vox.box(acc, Vector3(-w / 2, 3.9, face - 1.35), Vector3(w, 0.5, 1.42), D.shade(col, 0.76), true)
-		Vox.box(em, Vector3(-w / 2, 3.92, face - 1.41), Vector3(w, 0.12, 0.07), strip)
+		Vox.box(acc, Vector3(entry_x - span / 2, 0, face - 0.16), Vector3(span, 4.28, 0.2), 0x253042)
+		Vox.box(acc, Vector3(entry_x - span / 2, 3.9, face - 1.35), Vector3(span, 0.5, 1.42), D.shade(col, 0.76), true)
+		Vox.box(em, Vector3(entry_x - span / 2, 3.92, face - 1.41), Vector3(span, 0.12, 0.07), strip)
 		for wing in [-1, 1]:
 			for j in 3:
-				var bx: float = wing * (2.3 + (w / 2 - 2.6) * j / 3.0)
+				var bx: float = entry_x + wing * lerpf(1.98, span / 2 - 0.26, j / 2.0)
 				Vox.box(acc, Vector3(bx - 0.25, 0, face - 0.34), Vector3(0.5, 3.9, 0.25), col)
 				Vox.box(em, Vector3(bx - 0.1, 1, face - 0.38), Vector3(0.2, 1.62, 0.05), strip)
-		Vox.box(acc, Vector3(-1.7, 0, face - 0.22), Vector3(3.4, 3.25, 0.09), 0x48596d)
+		Vox.box(acc, Vector3(entry_x - 1.7, 0, face - 0.22), Vector3(3.4, 3.25, 0.09), 0x48596d)
 		for j in 5:
-			Vox.box(acc, Vector3(-1.64, 0.58 + j * 0.5, face - 0.26), Vector3(3.28, 0.08, 0.05), 0x202936)
+			Vox.box(acc, Vector3(entry_x - 1.64, 0.58 + j * 0.5, face - 0.26), Vector3(3.28, 0.08, 0.05), 0x202936)
 	end_local()
 	acc.record_solids = false
 	for solid in acc.solids:
@@ -656,6 +658,15 @@ func build_style(st:String, lot:Dictionary) -> void:
 	acc.solids.clear()
 
 # ------------------------------------------------------------------ building styles (local frame, front = -z)
+# Slice the volume itself so the ground mask follows the stepped corners.
+func facet(a, o:Vector3, s:Vector3, tint:int) -> void:
+	var cut := minf(s.x, s.z) * 0.22
+	Vox.box(a, o + Vector3.BACK * cut, Vector3(s.x, s.y, s.z - 2 * cut), tint)
+	for i in 2:
+		var dx := cut * (1.0 - i * 0.5)
+		for z in [i * cut / 2, s.z - (i + 1) * cut / 2]:
+			Vox.box(a, o + Vector3(dx, 0, z), Vector3(s.x - 2 * dx, s.y, cut / 2), tint)
+
 func windows(x0:float, z0:float, w:float, d:float, y0:float, h:float, dens:float = 0.62) -> void:
 	var wc: int = win_cols[r.randi_range(0, win_cols.size() - 1)]
 	var y = y0 + 1.8
@@ -664,10 +675,11 @@ func windows(x0:float, z0:float, w:float, d:float, y0:float, h:float, dens:float
 		for side in 4:
 			var horiz = side < 2
 			var span = w if horiz else d
-			var k := 1.0
-			while k < span - 1.6:
+			var margin := minf(w, d) * 0.22 + 0.18
+			var k := margin
+			while k < span - margin - 0.6:
 				if D.ih(seed_i, int(y * 3), int(k * 5), side) < dens * 0.85:
-					var ww := minf(span - k - 0.3, 2.2 if seed_i % 3 else 1.2)
+					var ww := minf(span - k - margin, 2.2 if seed_i % 3 else 1.2)
 					wc = win_cols[(int(y / 7.2) + side + seed_i) % win_cols.size()]
 					match side:
 						0: Vox.box(em, Vector3(x0 + k, y, z0 - 0.06), Vector3(ww, 1.4, 0.06), wc)
@@ -690,43 +702,56 @@ func s_tower(w:float, d:float, h:float, col:int) -> float:
 	var y := 0.0
 	var th = h / (tiers + 0.0)
 	for t in tiers:
-		Vox.box(acc, Vector3(x0, y, z0), Vector3(ww, th, dd), D.shade(col, 1.0 - t * 0.06))
+		facet(acc, Vector3(x0, y, z0), Vector3(ww, th, dd), D.shade(col, 1.0 - t * 0.06))
 		windows(x0, z0, ww, dd, y, th)
-		# ledge
-		Vox.box(acc, Vector3(x0 - 0.3, y + th, z0 - 0.3), Vector3(ww + 0.6, 0.5, dd + 0.6), accent)
+		for side in [-1, 1]:
+			var fx: float = side * (ww * 0.5 - 0.18)
+			var rise: float = th * (0.62 if side == 1 else 0.89)
+			for j in 3:
+				Vox.box(acc, Vector3(fx - 0.42, y, -dd * 0.26 + j * dd * 0.16), Vector3(0.84, rise * (1.0 - j * 0.18), dd * 0.13), accent)
+		facet(acc, Vector3(x0 - 0.3, y + th, z0 - 0.3), Vector3(ww + 0.6, 0.5, dd + 0.6), accent)
 		y += th + 0.5
 		var sh = r.randf_range(0.15, 0.28)
 		x0 += ww * sh / 2
 		z0 += dd * sh / 2
 		ww *= 1.0 - sh
 		dd *= 1.0 - sh
-	# crown: vertical fins + beacon
-	for f in 4:
-		var fx = x0 + ww * (0.2 + f * 0.2)
-		Vox.box(acc, Vector3(fx, y, z0 + dd * 0.3), Vector3(0.4, 4.0, dd * 0.4), accent)
-	beacon(0, y + 4.0, 0)
+	# Asymmetric shoulder fins around a lit crown.
+	for i in 5:
+		var rise := 5.0 - absf(i - 2) * 1.6
+		var fx: float = x0 + ww * (0.1 + i * 0.2)
+		Vox.box(acc, Vector3(fx - ww * 0.09, y, -dd * 0.24), Vector3(ww * 0.18, rise, dd * 0.48), accent)
+		Vox.box(em, Vector3(fx - 0.09, y, -dd * 0.24 - 0.05), Vector3(0.18, rise, 0.06), win_cols[0])
+	beacon(0, y + 5.0, 0)
 	return y + 10.0
 
 func s_slab(w:float, d:float, h:float, col:int) -> float:
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, h, d), col)
+	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, h, d), col)
 	windows(-w / 2, -d / 2, w, d, 0, h, 0.5)
-	# balconies on the front every floor
-	var y := 3.6
-	while y < h - 2:
-		Vox.box(acc, Vector3(-w / 2 + 1, y, -d / 2 - 1.2), Vector3(w - 2, 0.3, 1.2), D.shade(col, 0.8))
-		Vox.box(acc, Vector3(-w / 2 + 1, y + 0.3, -d / 2 - 1.2), Vector3(w - 2, 0.8, 0.15), D.shade(accent, 0.9))
+	# Projecting terraces sweep from one side to the other.
+	var y := 4.6
+	while y < h - 1:
+		var cx := sin(y * 0.32) * w * 0.16
+		for j in 3:
+			var bw := w * (0.44 - j * 0.09)
+			var bz := -d / 2 - 0.46 * (j + 1)
+			Vox.box(acc, Vector3(cx - bw / 2, y, bz), Vector3(bw, 0.42, 0.48), accent)
+			Vox.box(em, Vector3(cx - bw / 2, y + 0.42, bz), Vector3(bw, 0.1, 0.08), win_cols[0])
 		y += 3.6 * (2 if r.randf() < 0.5 else 1)
 	# rooftop units and a water tank
-	Vox.box(acc, Vector3(-w / 2 + 1, h, -d / 2 + 1), Vector3(w * 0.3, 1.8, d * 0.3), D.shade(col, 0.7))
+	facet(acc, Vector3(-w / 2 + 1, h, -d / 2 + 1), Vector3(w * 0.3, 1.8, d * 0.3), D.shade(col, 0.7))
 	disc(acc, Vector3(w * 0.2, h, d * 0.1), 1.8, 3.0, 0x8a9099)
 	return h + 3.0
 
 func s_arcade(w:float, d:float, h:float, col:int) -> float:
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2 + 3.0), Vector3(w, h, d - 3.0), col)
+	facet(acc, Vector3(-w / 2, 0, -d / 2 + 3.0), Vector3(w, h, d - 3.0), col)
 	# colonnade with an overhang along the street
 	var x = -w / 2 + 0.6
 	while x < w / 2 - 0.5:
 		Vox.box(acc, Vector3(x, 0, -d / 2 + 0.4), Vector3(0.7, h - 0.6, 0.7), D.shade(col, 1.15))
+		for i in 3:
+			var half := 0.55 + i * 0.36
+			Vox.box(acc, Vector3(x + 0.35 - half, h - 2.1 + i * 0.49, -d / 2 + 0.31), Vector3(half * 2, 0.51, 0.91), accent, true)
 		x += 3.2
 	Vox.box(acc, Vector3(-w / 2 - 0.3, h - 0.6, -d / 2), Vector3(w + 0.6, 0.6, d), accent)
 	windows(-w / 2, -d / 2 + 3.0, w, d - 3.0, 0, h, 0.8)
@@ -761,11 +786,11 @@ func s_hab(w:float, d:float, col:int) -> float:
 		var ox = r.randf_range(-w / 2, w / 2 - hw)
 		var oz = r.randf_range(-d / 2, d / 2 - hd)
 		var lh = r.randf_range(3.6, 5.4)
-		Vox.box(acc, Vector3(ox, y, oz), Vector3(hw, lh, hd), D.shade(col, 0.9 + l * 0.05))
+		facet(acc, Vector3(ox, y, oz), Vector3(hw, lh, hd), D.shade(col, 0.9 + l * 0.05))
 		windows(ox, oz, hw, hd, y, lh, 0.45)
 		# a stripe and a pipe run
-		Vox.box(acc, Vector3(ox - 0.1, y + lh - 0.5, oz - 0.1), Vector3(hw + 0.2, 0.3, hd + 0.2), accent)
-		Vox.box(acc, Vector3(ox + hw - 0.5, 0, oz - 0.3), Vector3(0.3, y + lh, 0.3), 0x7a808a)
+		facet(acc, Vector3(ox - 0.1, y + lh - 0.5, oz - 0.1), Vector3(hw + 0.2, 0.3, hd + 0.2), accent)
+		Vox.box(acc, Vector3(ox + hw * 0.69, 0, oz - 0.3), Vector3(0.3, y + lh, 0.3), 0x7a808a)
 		y += lh
 	return y + 1.0
 
@@ -774,16 +799,16 @@ func s_zig(w:float, d:float, h:float, col:int) -> float:
 	var sh = h / steps
 	for k in steps:
 		var f = 1.0 - float(k) / steps * 0.75
-		Vox.box(acc, Vector3(-w / 2 * f, k * sh, -d / 2 * f), Vector3(w * f, sh, d * f), D.shade(col, 1.0 - k * 0.04))
-		Vox.box(em, Vector3(-w / 2 * f - 0.05, k * sh + sh - 0.4, -d / 2 * f - 0.05), Vector3(w * f + 0.1, 0.2, 0.1), win_cols[0])
+		facet(acc, Vector3(-w / 2 * f, k * sh, -d / 2 * f), Vector3(w * f, sh, d * f), D.shade(col, 1.0 - k * 0.04))
+		Vox.box(em, Vector3(-w * 0.26 * f, k * sh + sh - 0.4, -d / 2 * f - 0.05), Vector3(w * f * 0.52, 0.2, 0.1), win_cols[0])
 	return h + 1.0
 
 func s_spire(w:float, d:float, h:float, col:int) -> float:
 	var pod = r.randf_range(6, 10)
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, pod, d), D.shade(col, 0.85))
+	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, pod, d), D.shade(col, 0.85))
 	windows(-w / 2, -d / 2, w, d, 0, pod)
 	var nw = minf(w, d) * 0.4
-	Vox.box(acc, Vector3(-nw / 2, pod, -nw / 2), Vector3(nw, h, nw), col)
+	facet(acc, Vector3(-nw / 2, pod, -nw / 2), Vector3(nw, h, nw), col)
 	windows(-nw / 2, -nw / 2, nw, nw, pod, h, 0.4)
 	# fins up the needle
 	for s2 in [-1.0, 1.0]:
@@ -791,19 +816,20 @@ func s_spire(w:float, d:float, h:float, col:int) -> float:
 	# rings
 	var y = pod + h * 0.3
 	while y < pod + h - 4:
-		Vox.box(acc, Vector3(-nw / 2 - 1.0, y, -nw / 2 - 1.0), Vector3(nw + 2.0, 0.6, nw + 2.0), accent)
-		Vox.box(em, Vector3(-nw / 2 - 1.05, y + 0.6, -nw / 2 - 1.05), Vector3(nw + 2.1, 0.12, nw + 2.1), win_cols[0])
+		facet(acc, Vector3(-nw / 2 - 1.0, y, -nw / 2 - 1.0), Vector3(nw + 2.0, 0.6, nw + 2.0), accent)
+		facet(em, Vector3(-nw / 2 - 1.05, y + 0.6, -nw / 2 - 1.05), Vector3(nw + 2.1, 0.12, nw + 2.1), win_cols[0])
 		y += h * 0.25
 	beacon(0, pod + h, 0, win_cols[0] if se.hub == "umbral" else 0xff4040)
 	return pod + h + 8.0
 
 func s_works(w:float, d:float, col:int) -> float:
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w * 0.6, 7, d), D.shade(col, 0.85))
+	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w * 0.6, 7, d), D.shade(col, 0.85))
 	# saw-tooth roof
 	var x = -w / 2
 	while x < -w / 2 + w * 0.6 - 2:
-		Vox.box(acc, Vector3(x, 7, -d / 2), Vector3(2.0, 2.0, d), D.shade(col, 0.75))
-		Vox.box(em, Vector3(x + 2.0, 7, -d / 2), Vector3(0.1, 2.0, d), win_cols[0])
+		for j in 4:
+			Vox.box(acc, Vector3(x + j * 0.55, 7, -d * 0.39), Vector3(0.55, 0.6 + j * 0.55, d * 0.78), D.shade(col, 0.75))
+		Vox.box(em, Vector3(x + 2.2, 7, -d * 0.39), Vector3(0.1, 2.25, d * 0.78), win_cols[0])
 		x += 3.0
 	# tanks and a chimney
 	disc(acc, Vector3(w * 0.25, 0, -d * 0.2), minf(3.5, d * 0.2), 9.0, 0x9aa0a8)
@@ -829,11 +855,11 @@ func s_hut(w:float, d:float, col:int) -> float:
 
 func s_adobe(w:float, d:float, col:int) -> float:
 	var h = r.randf_range(4, 7)
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, h, d), col)
-	Vox.box(acc, Vector3(-w / 2 - 0.2, h, -d / 2 - 0.2), Vector3(w + 0.4, 0.8, d + 0.4), D.shade(col, 1.1))
+	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, h, d), col)
+	facet(acc, Vector3(-w / 2 - 0.2, h, -d / 2 - 0.2), Vector3(w + 0.4, 0.8, d + 0.4), D.shade(col, 1.1))
 	# roof beams poking out
 	for k in 5:
-		Vox.box(acc, Vector3(-w / 2 + 1 + k * (w - 2) / 4.0, h - 1.0, -d / 2 - 0.8), Vector3(0.35, 0.35, 0.8), 0x6a4a2a)
+		Vox.box(acc, Vector3(-w * 0.26 + k * w * 0.12, h - 1.0, -d / 2 - 0.8), Vector3(0.35, 0.35, 0.8), 0x6a4a2a)
 	var rr = minf(w, d) * 0.25
 	var y = h + 0.8
 	while rr > 0.6:
@@ -860,19 +886,19 @@ func s_stilt(w:float, d:float, col:int) -> float:
 	for p in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
 		Vox.box(acc, Vector3(p.x * (w / 2 - 0.6) - 0.3, 0, p.y * (d / 2 - 0.6) - 0.3), Vector3(0.6, deck, 0.6), 0x5a4030)
 	Vox.box(acc, Vector3(-w / 2, deck, -d / 2), Vector3(w, 0.4, d), 0x7a5a3a)
-	Vox.box(acc, Vector3(-w / 2 + 1, deck + 0.4, -d / 2 + 1), Vector3(w - 2, 3.2, d - 2), col)
+	facet(acc, Vector3(-w / 2 + 1, deck + 0.4, -d / 2 + 1), Vector3(w - 2, 3.2, d - 2), col)
 	var y = deck + 3.6
 	for k in 4:
-		Vox.box(acc, Vector3(-w / 2 + k * 0.9, y + k * 0.7, -d / 2), Vector3(w - k * 1.8, 0.7, d), D.shade(accent, 0.9 - k * 0.05))
+		facet(acc, Vector3(-w / 2 + k * 0.9, y + k * 0.7, -d / 2), Vector3(w - k * 1.8, 0.7, d), D.shade(accent, 0.9 - k * 0.05))
 	# ladder
 	for k in 4:
 		Vox.box(acc, Vector3(-0.6, k * 0.8, -d / 2 - 0.4), Vector3(1.2, 0.15, 0.3), 0x6a4a2a)
 	return y + 3.0
 
 func s_bunker(w:float, d:float, col:int) -> float:
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, 3.6, d), D.shade(col, 0.8))
-	Vox.box(acc, Vector3(-w / 2 + 1, 3.6, -d / 2 + 1), Vector3(w - 2, 1.2, d - 2), D.shade(col, 0.7))
-	Vox.box(em, Vector3(-w / 2 + 1, 2.0, -d / 2 - 0.06), Vector3(w - 2, 0.4, 0.06), win_cols[0])
+	facet(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, 3.6, d), D.shade(col, 0.8))
+	facet(acc, Vector3(-w / 2 + 1, 3.6, -d / 2 + 1), Vector3(w - 2, 1.2, d - 2), D.shade(col, 0.7))
+	Vox.box(em, Vector3(-w * 0.26, 2.0, -d / 2 - 0.06), Vector3(w * 0.52, 0.4, 0.06), win_cols[0])
 	Vox.box(acc, Vector3(w / 2 - 2, 4.8, 0), Vector3(0.3, 4.0, 0.3), 0x8a9099)
 	return 5.0
 
@@ -1089,7 +1115,7 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	var b = begin(lot)
 	var w: float = lot.w
 	var d: float = lot.d
-	var h = 7.0 if kind != "hub" else 10.0
+	var h: float = 7.0 if kind != "hub" else 10.0
 	var col: int = wall()
 	var c: int = sf.shop_col(kind)
 	if kind == "hub":
@@ -1097,43 +1123,70 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	var t := 0.6
 	var door_w := 3.6
 	var floor_c: int = D.shade(col, 0.55)
-	# floor, walls with a doorway in the front, roof
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w, 0.2, d), floor_c)
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(w / 2 - door_w / 2, h, t), col)
-	Vox.box(acc, Vector3(door_w / 2, 0, -d / 2), Vector3(w / 2 - door_w / 2, h, t), col)
-	Vox.box(acc, Vector3(-door_w / 2, 3.4, -d / 2), Vector3(door_w, h - 3.4, t), col, true)
-	Vox.box(acc, Vector3(-w / 2, 0, d / 2 - t), Vector3(w, h, t), col)
-	Vox.box(acc, Vector3(-w / 2, 0, -d / 2), Vector3(t, h, d), col)
-	Vox.box(acc, Vector3(w / 2 - t, 0, -d / 2), Vector3(t, h, d), col)
-	Vox.box(acc, Vector3(-w / 2 - 0.3, h, -d / 2 - 0.3), Vector3(w + 0.6, 0.7, d + 0.6), accent, true)
-	# shop sign + awning over the door
-	Vox.box(acc, Vector3(-door_w / 2 - 1.2, 3.6, -d / 2 - 1.6), Vector3(door_w + 2.4, 0.3, 1.6), D.shade(c, 0.7), true)
-	Vox.box(em, Vector3(-door_w / 2 - 1.3, 3.5, -d / 2 - 1.65), Vector3(door_w + 2.6, 0.15, 0.08), c)
-	# interior lighting strips and back-wall glow panel
-	for k in 3:
-		Vox.box(em, Vector3(-w / 2 + 2 + k * (w - 4) / 2.0 - 1.0, h - 0.25, -1.0), Vector3(2.0, 0.1, 2.0), 0xfff2d0)
-	# Framed storefronts are visible from both the street and the pad approach.
+	# A continuous stepped perimeter. Mark the same pieces for walking and flight.
+	var shell := []
+	var front_z := -d / 2
+	var ink := 0x202c40
+	facet(acc, Vector3(-w / 2, 0, front_z), Vector3(w, 0.2, d), floor_c)
 	for side in [-1, 1]:
-		var sx: float = side * (w / 2 - 1.25)
-		Vox.box(acc, Vector3(sx - 0.61, 0, -d / 2 - 0.41), Vector3(1.22, h, 0.44), 0x202d40)
-		Vox.box(em, Vector3(sx - 0.19, 0.5, -d / 2 - 0.45), Vector3(0.38, h - 1.0, 0.05), c)
-		for j in 3:
-			Vox.box(acc, Vector3(side * (w / 2 - 3.42) - 1.17, 0.9 + j * 0.73, -d / 2 - 0.16), Vector3(2.34, 0.54, 0.18), 0x233651)
-	Vox.box(acc, Vector3(-w * 0.37, 4.15, -d / 2 - 0.55), Vector3(w * 0.74, 1.85, 0.6), 0x182338, true)
-	Vox.box(em, Vector3(-w * 0.37, 5.95, -d / 2 - 0.59), Vector3(w * 0.74, 0.1, 0.1), c)
+		var edge: float = side * (w / 2 - 0.3)
+		shell.append(Rect2(edge - 0.3, front_z + 3, t, d - 6))
+		var span := w / 2 - 3 - door_w / 2
+		shell.append(Rect2(side * (door_w + span) / 2 - span / 2, front_z, span, t))
+		for end in [-1, 1]:
+			for i in 3:
+				var x: float = side * (w / 2 - 2.8 + i)
+				var z: float = end * (d / 2 - 0.8 - i)
+				shell.append(Rect2(x - 0.8, z - 0.8, 1.6, 1.6))
+				Vox.box(acc, Vector3(x - 0.84, 0.24, z - 0.84), Vector3(1.68, h - 0.72, 1.68), ink)
+				for j in 3:
+					Vox.box(em, Vector3(x - 0.86, 1.2 + j * 0.37 + i * 0.36, z - 0.86), Vector3(1.72, 0.14, 1.72), c)
+		# Fluted display bays and a stepped entrance surround.
+		for i in 5:
+			var x: float = side * (2.65 + i * 0.48)
+			var rise := 3.6 - absf(i - 2) * 0.58
+			Vox.box(acc, Vector3(x - 0.24, 0.38, front_z - 0.16), Vector3(0.48, rise, 0.2), ink)
+			Vox.box(em, Vector3(x - 0.17, 0.68, front_z - 0.19), Vector3(0.34, rise - 0.62, 0.04), D.shade(c, 0.44))
+		for i in 4:
+			var width := 0.35 + i * 0.38
+			Vox.box(acc, Vector3(side * (1.8 + width / 2) - width / 2, 2.6 + i * 0.26, front_z - 0.58), Vector3(width, 0.27, 0.6), accent, true)
+	shell.append(Rect2(-w / 2 + 3, d / 2 - t, w - 6, t))
+	for rect in shell:
+		Vox.box(acc, Vector3(rect.position.x, 0, rect.position.y), Vector3(rect.size.x, h, rect.size.y), col)
+		mark_local(lot, b, rect.position.x, rect.position.y, rect.size.x, rect.size.y, h)
+	Vox.box(acc, Vector3(-door_w / 2, 3.4, front_z), Vector3(door_w, h - 3.4, t), col, true)
+	# Roof lanterns, double barrel vaults and receding terraces.
+	var twin := kind in ["yard", "dealer", "repair", "tailor"]
+	var high := kind in ["hub", "sage", "market"]
+	var step_h := 0.76 if high else 0.48
+	facet(acc, Vector3(-w / 2 - 0.35, h, front_z - 0.35), Vector3(w + 0.7, 0.45, d + 0.7), ink)
+	for i in 5:
+		var width := w * (0.93 - i * (0.16 if high else 0.12))
+		var depth := d * (0.92 - i * (0.15 if high else 0.06))
+		var y: float = h + 0.45 + i * step_h
+		for axis in ([-1, 1] if twin else [0]):
+			var rw := width * (0.47 if twin else 1.0)
+			var x: float = axis * w * 0.24
+			facet(em if i == 3 else acc, Vector3(x - rw / 2, y, -depth / 2), Vector3(rw, step_h, depth), c if i == 3 else D.shade(accent, 0.72 + 0.09 * i))
+			mark_rot(lot.c + Vector2(b.x.x, b.x.z) * x, lot.ang, rw, depth, y + step_h, true)
+	for j in 4:
+		var half := 3.1 + j * 0.62
+		var z := front_z - 1.68 + j * 0.33
+		Vox.box(acc, Vector3(-half, 3.52 + j * 0.13, z), Vector3(half * 2, 0.2, front_z - z), ink, true)
+		Vox.box(em, Vector3(-half, 3.52 + j * 0.13, z - 0.04), Vector3(half * 2, 0.09, 0.05), c)
+	for i in 5:
+		var half := 5.85 - absf(2 - i) * 0.51
+		Vox.box(acc, Vector3(-half, 4.12 + i * 0.38, front_z - 0.55), Vector3(half * 2, 0.38, 0.6), ink, true)
+	Vox.box(em, Vector3(-4.8, 6.02, front_z - 0.56), Vector3(9.6, 0.1, 0.1), c)
 	# the counter across the back, shopkeeper behind it
 	var cz = d / 2 - 4.2
-	Vox.box(acc, Vector3(-4, 0, cz), Vector3(8, 1.1, 1.2), D.shade(accent, 0.8))
-	Vox.box(acc, Vector3(-4.1, 1.1, cz - 0.1), Vector3(8.2, 0.12, 1.4), D.shade(col, 1.2))
+	facet(acc, Vector3(-4, 0, cz), Vector3(8, 1.1, 1.2), D.shade(accent, 0.8))
+	facet(acc, Vector3(-4.1, 1.1, cz - 0.1), Vector3(8.2, 0.12, 1.4), D.shade(col, 1.2))
 	shop_fitout(kind, w, d, h, cz)
 	shop_decor(kind, w, d, h, c)
 	end_local()
 	# collision: walls (not the doorway), counter; ceiling map for the camera
-	mark_local(lot, b, -w / 2, -d / 2, w / 2 - door_w / 2, t, h)
-	mark_local(lot, b, door_w / 2, -d / 2, w / 2 - door_w / 2, t, h)
-	mark_local(lot, b, -w / 2, d / 2 - t, w, t, h)
-	mark_local(lot, b, -w / 2, -d / 2, t, d, h)
-	mark_local(lot, b, w / 2 - t, -d / 2, t, d, h)
+	mark_rot(lot.c, lot.ang, w, d, h + 0.45, true)
 	mark_local(lot, b, -4, cz, 8, 1.2, 1)
 	set_ceil_local(lot, b, -w / 2 + t, -d / 2 + t, w - t * 2, d - t * 2, h - 0.3)
 	var to_w = func(lp:Vector3) -> Vector3:
@@ -1145,7 +1198,7 @@ func build_shop(kind:String, lot:Dictionary) -> void:
 	var fwd: Vector3 = b * Vector3(0, 0, -1)
 	sf.doors.append({"kind": kind, "pos": counter_front, "name": sf.shop_name(kind), "front": front, "keeper": keeper, "face": fwd})
 	sf.shop_rooms.append({"kind": kind, "c": lot.c, "basis": b, "w": w, "d": d, "keeper": keeper, "face": fwd, "to_w": to_w, "h": h})
-	put_sign(front + Vector3(0, 5.06, 0) - fwd * 1.31, fwd, sf.shop_name(kind).to_upper(), c)
+	put_sign(front + Vector3(0, 5.06, 0) - fwd * 1.405, fwd, sf.shop_name(kind).to_upper(), c)
 	# things to use inside
 	var props = {"cantina": [[Vector3(w / 2 - 1.5, 0, d / 2 - 4.4), "jukebox", "Play the jukebox"], [Vector3(-2.5, 0, cz - 1.0), "drink", "Order a drink (5 cr)"],
 			[Vector3(-w / 2 + 4, 0, -d / 2 + 5.4), "seat", "Sit down"], [Vector3(w / 2 - 4, 0, -d / 2 + 5.4), "seat", "Sit down"]],
@@ -1163,7 +1216,7 @@ func put_sign(p:Vector3, fwd:Vector3, txt:String, c:int) -> void:
 	lab.font = Game.pixel_font(true)
 	lab.font_size = 96
 	lab.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	lab.pixel_size = 0.01
+	lab.pixel_size = minf(0.01, 9.3 / maxf(1, lab.font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 96).x + 24))
 	lab.outline_size = 12
 	lab.modulate = D.col(c)
 	lab.position = p
@@ -1193,6 +1246,16 @@ func shop_fitout(kind:String, w:float, d:float, h:float, cz:float) -> void:
 	var b: Basis = acc.xf.basis
 	var sign: String = sf.shop_name(kind).to_upper()
 	var panel := 0x222a3b
+	# Repeated curved trusses over the shop floor.
+	for bay in 3:
+		var z := (bay - 1) * (d - 5) / 2
+		for side in [-1, 1]:
+			for i in 5:
+				var x: float = side * (w / 2 - 1.5 - i * (w / 2 - 2) / 5)
+				var drop := 0.36 + 1.96 * pow(1.0 - i / 5.0, 2)
+				Vox.box(acc, Vector3(x - w * 0.045, h - drop, z), Vector3(w * 0.09, drop, 0.56), panel, true)
+				Vox.box(em, Vector3(x - w * 0.045, h - drop - 0.04, z + 0.16), Vector3(w * 0.09, 0.05, 0.2), c, true)
+		Vox.box(em, Vector3(-1.7, h - 0.35, z), Vector3(3.4, 0.34, 0.56), 0xffedc7, true)
 	# Framed logo, ribbed back wall, suspended light rails and aisle inlay.
 	Vox.box(acc, Vector3(-5, 0.2, back), Vector3(10, h - 0.2, 0.18), panel)
 	for side in [-1, 1]:

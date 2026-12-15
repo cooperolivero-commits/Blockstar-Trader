@@ -228,7 +228,6 @@ func draw_deco(c:Control) -> void:
 	c.draw_rect(Rect2(20, 54, w - 40, 1), Color(1.0, 0.76, 0.29, 0.45))
 	c.draw_rect(Rect2(20, 52, 120, 3), Color(1.0, 0.76, 0.29, 0.9))
 	c.draw_rect(Rect2(146, 52, 26, 3), Color(0.43, 0.82, 1.0, 0.9))
-	draw_text(c, Vector2(w - 150, h + 22), "BLOCKSTAR", Color(1.0, 0.76, 0.29, 0.55), 12, false, font_b)
 
 func full_rect(c:Color) -> ColorRect:
 	var r := ColorRect.new()
@@ -318,6 +317,9 @@ func make_theme() -> void:
 func btn(t:String, cb:Callable, enabled:bool = true, primary:bool = false) -> Button:
 	var b := Button.new()
 	b.text = t
+	if font_b.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 510:
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.custom_minimum_size.x = 310
 	b.disabled = not enabled
 	var _cb1 = func():
 		Sfx.play("ui")
@@ -388,7 +390,8 @@ func card(title:String, right:String, desc:String, buttons:Array, parent:Control
 	var tl = rtl("[b]%s[/b]" % title)
 	h.add_child(tl)
 	if right != "":
-		var rl = lbl(right, 17, GOLD, false)
+		var rl = lbl(right, 17, GOLD, font.get_string_size(right, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > 340)
+		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		h.add_child(rl)
 	if desc != "":
 		v.add_child(rtl("[color=#b8c0cc]%s[/color]" % desc))
@@ -937,6 +940,7 @@ func update_objs() -> void:
 	for rw in rows:
 		var b := Button.new()
 		b.text = rw[1]
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.focus_mode = Control.FOCUS_NONE
 		b.add_theme_font_size_override("font_size", px(14))
@@ -1133,11 +1137,32 @@ static func px(sz:int) -> int:
 		return 24
 	return 32
 
+func fit_line(ff:Font, t:String, sz:int, limit:float) -> String:
+	if ff.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x <= limit:
+		return t
+	var lo := 0
+	var hi := t.length()
+	while lo < hi:
+		var mid := ceili((lo + hi) * 0.5)
+		if ff.get_string_size(t.left(mid) + "...", HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x <= limit:
+			lo = mid
+		else:
+			hi = mid - 1
+	return t.left(lo) + "..." if lo > 0 else ""
+
 func draw_text(c:Control, p:Vector2, t:String, col:Color, sz:int = 15, center:bool = false, f:Font = null) -> void:
 	sz = px(sz)
 	var ff: Font = f if f != null else font
 	var w = ff.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	var limit := c.size.x - 12.0
+	if limit <= 0 or c.size.y < 1:
+		return
+	if w > limit:
+		t = fit_line(ff, t, sz, limit)
+		w = ff.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
 	var pos = p - Vector2(w / 2.0 if center else 0.0, 0)
+	pos.x = clampf(pos.x, 6, c.size.x - w - 6)
+	pos.y = clampf(pos.y, ff.get_ascent(sz) + 3, c.size.y - ff.get_descent(sz) - 3)
 	c.draw_string_outline(ff, pos, t, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, 6, Color(0, 0, 0, 0.85))
 	c.draw_string(ff, pos, t, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
 
@@ -1488,13 +1513,16 @@ func draw_wheel(c:Control) -> void:
 		var box := Rect2(p - Vector2(64, 30), Vector2(128, 60))
 		c.draw_rect(box, Color(0.08, 0.12, 0.2, 0.95) if sel else Color(0.04, 0.05, 0.09, 0.9))
 		c.draw_rect(box, col if sel else Color(col, 0.5), false, 3.0 if sel else 1.5)
-		var words = wrap_text(String(it.n).to_upper(), 12)
+		var words = wrap_text(String(it.n).to_upper(), 118)
+		if words.size() > 2:
+			words = [words[0], " ".join(words.slice(1))]
 		for k in words.size():
+			words[k] = fit_line(font, words[k], 16, 118)
 			var tw = font.get_string_size(words[k], HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
 			c.draw_string(font, Vector2(p.x - tw / 2.0, p.y - 6 + k * 18 - (words.size() - 1) * 9), words[k], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col)
 		if it.has("cost"):
 			var ct = "%d" % int(it.cost)
-			c.draw_string(font, Vector2(p.x + 40, p.y + 26), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0.6, 0.8, 1.0))
+			c.draw_string(font, Vector2(p.x + 56 - font.get_string_size(ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x, p.y + 26), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0.6, 0.8, 1.0))
 	var title = "POWERS · FOCUS %d" % int(Game.s.get("focus", 0)) if wheel_kind == "power" else "WEAPONS"
 	var tw2 = font_b.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
 	c.draw_string(font_b, C + Vector2(-tw2 / 2.0, 6), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, GOLD)
@@ -1593,7 +1621,7 @@ func draw_cutscene(c:Control) -> void:
 	var tx = pr.end.x + 40.0
 	c.draw_string(font_b, Vector2(tx, pr.position.y + 30), str(ln.who).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, D.col(ln.get("col", 0xffc24a)))
 	var shown = String(ln.text).substr(0, int(cs_t * 45.0))
-	var lines = wrap_text(shown, int((sz.x - tx - 60) / 12.0))
+	var lines = wrap_text(shown, int(sz.x - tx - 60))
 	for i in lines.size():
 		c.draw_string(font, Vector2(tx, pr.position.y + 80 + i * 26), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0.92, 0.94, 1.0))
 	draw_hint_line(c, "E / A: Continue", Vector2(sz.x - 240, sz.y - bar / 2.0), false, GOLD)
@@ -1602,7 +1630,7 @@ func wrap_text(t:String, cols:int) -> Array:
 	var out := []
 	var cur := ""
 	for w in t.split(" "):
-		if (cur + " " + w).length() > cols and cur != "":
+		if font.get_string_size(cur + " " + w, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > cols and cur != "":
 			out.append(cur)
 			cur = w
 		else:
@@ -1958,12 +1986,24 @@ func draw_hint_line(c:Control, t:String, p:Vector2, centered:bool, col:Color, sz
 	var total := 0.0
 	for sg in segs:
 		total += measure_seg(sg, sz) + 26.0
-	while centered and total > c.size.x - 28 and sz > 14:
+	var limit := c.size.x - 40
+	while total - 26 > limit and sz > 16:
 		sz -= 2
 		total = 0.0
 		for sg in segs:
 			total += measure_seg(sg, sz) + 26.0
-	var x = p.x - (total - 26.0) / 2.0 if centered else p.x
+	if total - 26 > limit:
+		var excess := total - 26 - limit
+		for sg in segs:
+			var width := font.get_string_size(sg[1], HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+			sg[1] = fit_line(font, sg[1], sz, maxf(0, width - excess))
+			var saved := width - font.get_string_size(sg[1], HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+			total -= saved
+			excess -= saved
+			if excess <= 0:
+				break
+	var x = clampf(p.x - ((total - 26.0) / 2.0 if centered else 0.0), 18, c.size.x - total + 8)
+	p.y = clampf(p.y, 24, c.size.y - 24)
 	if centered and not segs.is_empty():
 		c.draw_rect(Rect2(x - 16, p.y - 23, total + 6, 46), Color(0.016, 0.035, 0.067, 0.92))
 		c.draw_rect(Rect2(x - 16, p.y - 23, 4, 46), CYAN)
