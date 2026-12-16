@@ -1525,32 +1525,62 @@ func start_trial(q:Dictionary) -> void:
 	var speaker := "Aveline" if q.good else "Vharruk"
 	main.ui.cutscene([{"who":speaker,"col":D.FAC[q.fac].col,"text":q.text}],q.fac)
 
-func relay_panel() -> void:
+## What to say when a job's objective is done: faction duties report to a hub, jobs to their giver.
+func done_msg(q:Dictionary, giver_msg:String) -> String:
+	if q.get("temple", false):
+		return "Done. Report to any %s hub." % D.FAC[q.fac].n
+	return giver_msg
+
+## Enemy-faction fighters for duties (shrine guards, ambushers).
+func faction_foe(fid:String, p:Vector3, nm:String, ranged:bool) -> Dictionary:
+	var f: Dictionary = D.FAC[fid]
+	var o := {"hostile": true, "bar": true, "hp": 60.0, "name": nm, "shirt": f.robe, "robed": not ranged}
+	if ranged:
+		o.ranged = true
+		o.gun = true
+		o.helm = "trhelm"
+		o.shirt = 0x3a3f4a
+	else:
+		o.blade = f.col
+	var n = add_npc("foe", p, o)
+	n.tgt = n.pos
+	n.home = p
+	return n
+
+## A duty's shrine: light it (Lumen) or snuff it (Umbral). Twists bring the other side running.
+func use_shrine() -> void:
 	var q = Game.s.quest
-	var tone := 1 + posmod(int(se.seed)+int(q.n)*2+int(q.step),3)
-	var answer := tone if q.good else 4-tone
-	var options := []
-	for i in range(1,4):
-		var channel: int = i
-		var tune = func():
-			if channel != answer:
-				Sfx.play("tick")
-				main.ui.toast("Signal lost. Try the relay again.","w")
-				return
-			q.n = int(q.n)+1
-			objective.node.queue_free()
-			objective = null
-			Sfx.play("coin")
-			if q.n >= q.count:
-				q.state = "return"
-				q.obj = q.title
-			else:
-				q.obj = ("Restore the signal" if q.good else "Invert the signal")+" · %d/%d" % [int(q.n)+1,int(q.count)]
-				build_objective()
-			main.ui.toast("Return to "+D.FAC[q.fac].cap if q.state=="return" else q.obj,"g")
-		options.append({"t":"Channel %d    %s" % [i,"■".repeat(i)],"fn":tune})
-	var rule := "Match the incoming pulse." if q.good else "Invert the pulse. The two channels must add up to four."
-	main.ui.choice(q.title,rule+"   Incoming   "+"■".repeat(tone),options)
+	for g in objective.get("guards", []):
+		if not g.dead:
+			main.ui.toast("The shrine's guards won't let you near it. Deal with them first.", "w")
+			return
+	var light: OmniLight3D = objective.light
+	var flame: MeshInstance3D = objective.flame
+	if q.good:
+		flame.visible = true
+		light.light_energy = 3.0
+		pop("The beacon burns again", objective.pos + Vector3(0, 3.2, 0), Color(1, 0.9, 0.5))
+	else:
+		flame.visible = false
+		light.light_energy = 0.0
+		pop("Darkness", objective.pos + Vector3(0, 3.2, 0), Color(0.9, 0.4, 0.5))
+	Sfx.play("coin")
+	var tw: String = q.get("twist", "")
+	if tw in ["ambush", "reinforce"]:
+		q.twist = ""
+		var foe_f := Game.enemy_of(str(q.fac))
+		var foes := []
+		for i in 3 + (1 if tw == "reinforce" else 0):
+			var ang := TAU * i / 4.0
+			foes.append(faction_foe(foe_f, objective.pos + Vector3(cos(ang) * 11.0, 0, sin(ang) * 11.0), ("Order " if foe_f == "lumen" else "Covenant ") + ("warden" if i % 2 else "adept"), i % 2 == 1))
+		main.ui.toast(("It was a trap: the %s were waiting for someone to light it!" if q.good else "The %s come running to defend their shrine!") % D.FAC[foe_f].n, "b")
+		objective = {"k": "fight", "pos": objective.pos, "foes": foes, "captive": null}
+		return
+	q.state = "return"
+	objective = null
+	main.ui.toast(done_msg(q, ""), "g")
+	Game.save()
+	Game.changed.emit()
 
 func build_objective() -> void:
 	objective = null
@@ -1558,20 +1588,48 @@ func build_objective() -> void:
 	if q == null or q.st != se.id or q.state != "go":
 		return
 	match q.t:
-		"relay":
-			var points := [Vector3(-4.5,0,0),Vector3(4.5,0,-5),Vector3(0,0,24),Vector3(-24,0,-5),Vector3(24,0,-5),Vector3(0,0,-29)]
-			var index := int(q.n) if int(q.step)<0 else posmod(int(q.step)+int(q.n)*5,points.size())
-			var point: Vector3 = points[index]
-			var m := MeshInstance3D.new()
-			var cube := BoxMesh.new()
-			cube.size = Vector3(0.62,0.62,0.62)
-			m.mesh = cube
-			m.position = point+Vector3.UP*1.25
-			m.material_override = Vox.glow(D.FAC[q.fac].col,1.6)
-			m.rotation.z = PI/4
-			root.add_child(m)
-			m.create_tween().set_loops().tween_property(m,"rotation:y",TAU,3.0).as_relative()
-			objective = {"k":"relay","pos":point,"node":m}
+		"shrine":
+			var ps = street_far(90, 320) if int(q.get("step", -1)) >= 0 else street_far(40, 160)
+			var fcol: int = D.FAC[q.fac].col
+			var shrine := Node3D.new()
+			shrine.position = ps
+			root.add_child(shrine)
+			var base := MeshInstance3D.new()
+			var bm2 := BoxMesh.new()
+			bm2.size = Vector3(1.6, 0.5, 1.6)
+			base.mesh = bm2
+			base.position.y = 0.25
+			base.material_override = Vox.tint(0xb9b2a2 if q.good else 0x2a2630)
+			shrine.add_child(base)
+			var pillar := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(0.7, 1.6, 0.7)
+			pillar.mesh = pm
+			pillar.position.y = 1.3
+			pillar.material_override = Vox.tint(0xd9d2c0 if q.good else 0x3a3440)
+			shrine.add_child(pillar)
+			var flame := MeshInstance3D.new()
+			var fm := BoxMesh.new()
+			fm.size = Vector3(0.45, 0.6, 0.45)
+			flame.mesh = fm
+			flame.position.y = 2.45
+			flame.rotation.y = PI / 4
+			flame.material_override = Vox.glow(fcol if q.good else D.FAC["lumen"].col, 3.0)
+			flame.visible = not q.good   # Lumen shrines start dark; Umbral targets are Order beacons, burning
+			shrine.add_child(flame)
+			var light := OmniLight3D.new()
+			light.position.y = 2.6
+			light.omni_range = 9.0
+			light.light_color = D.col(D.FAC["lumen"].col)
+			light.light_energy = 0.0 if q.good else 3.0
+			shrine.add_child(light)
+			var guards := []
+			if int(q.n) > 0:
+				var gf := Game.enemy_of(str(q.fac))
+				for i in int(q.n):
+					var ang := TAU * i / float(q.n)
+					guards.append(faction_foe(gf, ps + Vector3(cos(ang) * 4.0, 0, sin(ang) * 4.0), "Shrine guard", i % 2 == 0))
+			objective = {"k": "shrine", "pos": ps, "node": shrine, "flame": flame, "light": light, "guards": guards}
 		"fetch", "steal":
 			var p = street_far(80, 320)
 			var m := MeshInstance3D.new()
@@ -1582,7 +1640,7 @@ func build_objective() -> void:
 			m.position = p + Vector3(0, 0.8, 0)
 			root.add_child(m)
 			objective = {"k": "item", "pos": p, "node": m}
-		"medicine":
+		"medicine", "envoy", "recruit":
 			var p2 = street_far(80, 300)
 			var n = add_npc("patient", p2, {"name": q.patient})
 			n.tgt = p2
@@ -1709,8 +1767,9 @@ func quest_waypoint():
 	if q.state == "return":
 		if q.get("temple",false):
 			for door in doors:
-				if door.kind=="hub":
-					return {"p":door.pos,"t":"Return to "+door.name}
+				if door.kind=="hub" and str(se.get("hub", "")) == str(q.fac):
+					return {"p":door.pos,"t":"Report at "+door.name}
+			return null
 		for n in npcs:
 			if n.kind == "giver" and n.get("mine", false):
 				return {"p": n.pos, "t": "Return to " + n.name}
@@ -1799,7 +1858,7 @@ func check_objective() -> void:
 				pop("Thank you!", objective.captive.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
 				objective.captive.kind = "civ"
 				objective.captive.tgt = rand_street()
-			if not q.get("auto",false): main.ui.toast("Done! Return to the job giver for your reward.", "g")
+			if not q.get("auto",false): main.ui.toast(done_msg(q, "Done! Return to the job giver for your reward."), "g")
 			objective = null
 			Game.changed.emit()
 
@@ -1841,7 +1900,7 @@ func check_special(dt:float) -> void:
 				vip.follow = false
 				q.state = "return"
 				objective = null
-				main.ui.toast("Delivered safely. Return to the job giver.", "g")
+				main.ui.toast(done_msg(q, "Delivered safely. Return to the job giver."), "g")
 				Game.changed.emit()
 		"race":
 			var ring: Node3D = objective.ring
@@ -1921,6 +1980,17 @@ func turn_in(g:Dictionary) -> void:
 	pop("Thanks, friend!", g.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
 	set_expr(1, 2.0)
 	remove_giver(g)
+
+## Remove the current objective's marker and enemies without touching the job itself (cheats).
+func drop_objective_only() -> void:
+	if objective == null:
+		return
+	if objective.has("node") and is_instance_valid(objective.node):
+		objective.node.queue_free()
+	for f in objective.get("foes", []) + objective.get("guards", []):
+		f.dead = true
+		f.dead_t = 0.0
+	objective = null
 
 func drop_quest() -> void:
 	if Game.s.quest == null:
@@ -2181,10 +2251,10 @@ func foot_target() -> Array:
 	if is_instance_valid(car) and within_use_range(car_p, 3.2):
 		return ["car", car, "Ride the skimmer"]
 	if objective != null:
-		if objective.k == "relay" and within_use_range(objective.pos,2.6):
-			return ["relay",objective,"Tune relay"]
+		if objective.k == "shrine" and within_use_range(objective.pos,2.8):
+			return ["shrine",objective,"Light the beacon" if Game.s.quest.good else "Snuff the beacon"]
 		if objective.k in ["courier","patient"] and within_use_range(objective.npc.pos,3.0):
-			return ["npc",objective.npc,"Deliver to "+objective.npc.name]
+			return ["npc",objective.npc,("Talk to " if Game.s.quest.t == "recruit" else "Deliver to ")+objective.npc.name]
 		if objective.k == "item" and within_use_range(objective.pos, 2.5):
 			return ["item", objective, "Pick it up"]
 		if objective.k == "door" and within_use_range(objective.pos, 3.0):
@@ -2221,7 +2291,7 @@ func interact() -> void:
 	var kind: String = target[0]
 	var best = target[1]
 	match kind:
-		"relay": relay_panel()
+		"shrine": use_shrine()
 		"item":
 			var q = Game.s.quest
 			objective.node.queue_free()
@@ -2246,7 +2316,7 @@ func interact() -> void:
 				return
 			q.state = "return"
 			Sfx.play("coin")
-			main.ui.toast("Return to "+D.FAC[q.fac].cap if q.get("temple",false) else "Got the %s! Return to the job giver." % q.item, "g")
+			main.ui.toast(done_msg(q, "Got the %s! Return to the job giver." % q.item), "g")
 			Game.save()
 			if q.t == "steal":
 				job_crime("theft", 1)
@@ -2429,49 +2499,82 @@ func talk(n:Dictionary) -> void:
 		else:
 			main.ui.open_talk(n, self)
 	elif n.kind == "patient":
-		if objective == null or objective.get("npc") != n:
+		if objective == null or objective.get("npc") != n or q == null or q.state != "go":
 			return
-		if q != null and q.get("temple",false):
-			q.state = "return"
-			objective = null
-			main.ui.toast("Delivered. Return to "+D.FAC[q.fac].cap,"g")
-			Game.save()
-			Game.changed.emit()
-			return
-		if q != null and q.t == "medicine" and q.state == "go":
-			if q.get("twist", "") == "ambush":
-				q.twist = ""
-				pop("You fell for it!", n.pos + Vector3(0, 2.4, 0), Color(1, 0.4, 0.4))
-				main.ui.toast("The 'patient' was bait. It's an ambush!", "b")
-				n.kind = "foe"
-				n.hostile = true
-				var foes = [n]
-				for i in 2:
-					var f = add_npc("foe", n.pos + Vector3(randf_range(-8, 8), 0, randf_range(-8, 8)), {"hostile": true, "bar": true, "hp": 50.0, "name": "Thug", "ranged": true, "gun": true})
+		var tw: String = q.get("twist", "")
+		# twist: the person you were sent to was bait
+		if tw == "ambush" and q.t in ["medicine", "envoy", "recruit"]:
+			q.twist = ""
+			pop("You fell for it!", n.pos + Vector3(0, 2.4, 0), Color(1, 0.4, 0.4))
+			main.ui.toast("It was bait. It's an ambush!", "b")
+			n.kind = "foe"
+			n.hostile = true
+			var foes = [n]
+			for i in 2:
+				var f
+				if q.get("temple", false):
+					f = faction_foe(Game.enemy_of(str(q.fac)), n.pos + Vector3(randf_range(-8, 8), 0, randf_range(-8, 8)), "Agent", true)
+				else:
+					f = add_npc("foe", n.pos + Vector3(randf_range(-8, 8), 0, randf_range(-8, 8)), {"hostile": true, "bar": true, "hp": 50.0, "name": "Thug", "ranged": true, "gun": true})
 					f.tgt = f.pos
 					f.home = f.pos
-					foes.append(f)
-				objective = {"k": "fight", "pos": n.pos, "foes": foes, "captive": null}
-				return
-			pop("Oh, thank you!", n.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
-			Game.finish_quest(true)
-			objective = null
-		elif q != null and q.t == "courier" and q.state == "go" and objective != null and objective.k == "courier":
-			if q.get("twist", "") == "reply":
-				q.twist = ""
-				var pc = street_far(60, 300)
-				var who2 = D.who(D.rng(randi()))
-				var rc = add_npc("patient", pc, {"name": who2})
-				rc.tgt = pc
-				q.patient = who2
-				q.reward = int(q.reward * 1.6)
+				foes.append(f)
+			objective = {"k": "fight", "pos": n.pos, "foes": foes, "captive": null}
+			return
+		# twist: there's an answer to carry on to someone else
+		if tw == "reply" and q.t in ["courier", "envoy"]:
+			q.twist = ""
+			var pc = street_far(60, 300)
+			var who2 = D.who(D.rng(randi()))
+			var rc = add_npc("patient", pc, {"name": who2})
+			rc.tgt = pc
+			q.patient = who2
+			q.reward = int(q.reward * 1.4)
+			if q.t == "courier":
 				objective = {"k": "courier", "pos": pc, "npc": rc, "t": 80.0}
-				pop("A reply! Quick, take it to " + who2 + "!", n.pos + Vector3(0, 2.4, 0), Color(1, 1, 0.6))
-				main.ui.toast("Twist: there's a reply to deliver to %s. Bigger tip if you make it." % who2, "w")
-				return
-			pop("The wedding is ON!", n.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
+			else:
+				objective = {"k": "patient", "pos": pc, "npc": rc}
+				q.obj = "Carry the reply to " + who2
+			pop("Take my answer to " + who2 + "!", n.pos + Vector3(0, 2.4, 0), Color(1, 1, 0.6))
+			main.ui.toast("Twist: there's a reply to carry to %s. It pays more." % who2, "w")
+			Game.changed.emit()
+			return
+		# twist: the promising recruit is working for the other side
+		if tw == "spy" and q.t == "recruit":
+			q.twist = ""
+			var foe_n: String = D.FAC[Game.enemy_of(str(q.fac))].n
+			var unmask = func():
+				n.kind = "foe"
+				n.hostile = true
+				n.hp = 90.0
+				n.max = 90.0
+				var w = Vox.weapon_mesh("pistol")
+				Vox.hold(w, "pistol")
+				Vox.hand(n.node).add_child(w)
+				n.node.set_meta("gun", w)
+				n.ranged = true
+				objective = {"k": "fight", "pos": n.pos, "foes": [n], "captive": null}
+				pop("You'll never take me!", n.pos + Vector3(0, 2.4, 0), Color(1, 0.4, 0.4))
+				Game.changed.emit()
+			var let_in = func():
+				q.reward = int(q.reward * 0.5)
+				q.state = "return"
+				objective = null
+				main.ui.toast("They take the oath, smiling a little too widely. Half pay for a doubtful recruit.", "w")
+				Game.changed.emit()
+			main.ui.choice(n.name + " hesitates", "Their story doesn't add up, and there's a %s token sewn inside their sleeve. A spy." % foe_n,
+				[{"t": "Unmask the spy", "sub": "They'll fight", "fn": unmask}, {"t": "Recruit them anyway", "sub": "Half reward", "fn": let_in}])
+			return
+		var thanks := {"medicine": "Oh, thank you!", "envoy": "Received. Tell them it will be done.", "recruit": "I'm in. When do we start?", "courier": "The wedding is ON!"}
+		pop(thanks.get(q.t, "Thank you!"), n.pos + Vector3(0, 2.4, 0), Color(0.6, 1, 0.6))
+		objective = null
+		if q.get("temple", false):
+			q.state = "return"
+			main.ui.toast(done_msg(q, ""), "g")
+			Game.save()
+			Game.changed.emit()
+		else:
 			Game.finish_quest(true)
-			objective = null
 	elif n.kind == "captive":
 		pop("Get me out of here!", n.pos + Vector3(0, 2.4, 0), Color(1, 1, 1))
 	else:

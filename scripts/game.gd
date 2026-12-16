@@ -356,6 +356,9 @@ func load_game() -> bool:
 		s[k] = int(s[k])
 	if not st.has(s.docked):
 		s.docked = core_st
+	# the old relay-tuning duties were retired: drop one in progress
+	if s.get("quest") != null and str(s.quest.get("t", "")) == "relay":
+		s.quest = null
 	return true
 
 func save() -> void:
@@ -440,31 +443,180 @@ func temple_powers(fid:String, tier:int) -> Array:
 			names.append(pw.n)
 	return names
 
-# A fixed order gives each temple a path to promotion alongside random faction jobs.
+# ------------------------------------------------------------------ faction duties
+## Rank in a faction comes only from its duties, and every duty sends you to a different
+## star system: the first three stay close to home, the middle three cross the galaxy and the
+## last three reach its far edge. Report back at any of the faction's hubs.
+const DUTY_TYPES = {
+	"lumen": [["shrine", "envoy", "medicine", "rescue"], ["bounty", "recruit", "fetch", "pirates"], ["shrine", "rescue", "recruit", "bounty", "clear"]],
+	"umbral": [["shrine", "envoy", "steal", "hit"], ["jailbreak", "recruit", "duel", "raid"], ["shrine", "hit", "recruit", "clear", "jailbreak"]]}
+const DUTY_TITLES = {
+	"shrine": ["Kindling", "The far vigil", "A light at the edge"], "envoy": ["Word of the Order", "The sealed writ", "Sister house"],
+	"recruit": ["New light", "A kind stranger", "One more lantern"], "medicine": ["Mercy run", "Fever road", "The healer's draught"],
+	"rescue": ["Lanterns abroad", "No one left behind", "The long road"], "bounty": ["Poisoned wells", "Justice abroad", "The nine rays"],
+	"fetch": ["The missing lens", "The lost compass", "Relic road"], "pirates": ["Clear skies", "Pilgrim lanes", "Edge of the map"],
+	"snuff": ["Snuffed", "Long shadows", "Total eclipse"], "decree": ["A sealed decree", "The summons", "Night crossing"],
+	"recruit_u": ["Whispers recruited", "A useful brute", "New teeth"], "steal": ["Quiet hands", "The black prism", "What was ours"],
+	"hit": ["Loose tongue", "Broken oath", "Edge of night"], "jailbreak": ["The cage", "Our own", "Nightfall"],
+	"duel": ["Proud blade", "Public lesson", "Humbled"], "raid": ["Starved supply", "Dark lanes", "The far dark"],
+	"clear": ["Broken gathering", "Street sweep", "Silent square"]}
+## Twists that can turn up on each kind of duty (the same table drives the job board).
+const DUTY_TWISTS = {"shrine": ["ambush", "reinforce"], "envoy": ["ambush", "reply"], "recruit": ["spy", "ambush"],
+	"medicine": ["ambush"], "rescue": ["turncoat", "reinforce"], "bounty": ["plea"], "hit": ["plea"],
+	"jailbreak": ["turncoat"], "fetch": ["owner"], "steal": ["owner"], "clear": ["reinforce"], "duel": ["plea"]}
+
+## Settlements a duty can send you to, in a distance band (0 near, 1 mid, 2 far) from home.
+func duty_sites(home_sys:int, band:int) -> Array:
+	var far := 1.0
+	for sy in gal:
+		if sy.i != honk_id:
+			far = maxf(far, dist_ly(home_sys, sy.i))
+	var lo: float = [0.0, 0.3, 0.6][band] * far
+	var hi: float = [0.38, 0.68, 1.01][band] * far
+	var used := {}
+	for v in s.get("duty_log", []):
+		used[int(v)] = true   # saved as floats by JSON
+	var out := []
+	for id in st:
+		var o: Dictionary = st[id]
+		if o.sys == home_sys or o.sys == honk_id or o.kind == "station" or used.has(int(o.sys)):
+			continue
+		var d := dist_ly(home_sys, int(o.sys))
+		if d >= lo and d <= hi:
+			out.append(o)
+	return out
+
 func temple_task(se:Dictionary) -> Dictionary:
-	var good: bool = se.hub == "lumen"
-	var member: bool = s.fac == se.hub
-	var step := clampi(int(s.facjobs),0,8) if member else -1
-	var orders := ["medicine","fetch","relay","courier","relay","fetch","medicine","courier","relay"] if good else ["fetch","relay","courier","relay","fetch","courier","fetch","relay","relay"]
-	var kind: String = orders[step] if member else "relay"
-	var titles := ["Mercy run","The missing lens","First light","A warning at dusk","The broken link","The lost compass","Cold night","Last dispatch","The nine rays"] if good else ["The black prism","Silent echoes","A sealed decree","Broken oath","The lost cipher","The summons","The obsidian key","Nightfall","Total eclipse"]
-	var title: String = titles[step] if member else ("Light the path" if good else "Silence the bells")
-	var count := 1+int((step+1)/3.0) if member else 3
-	var q := {"t":kind,"temple":true,"title":title,"good":good,"st":se.id,"sys":se.sys,"state":"go","n":0,"fac":se.hub,"karma":(4 if member else 30)*(1 if good else -1),"reward":300+100*(step+1),"count":count,"step":step}
-	var rng = D.rng(int(se.seed)+step*213)
+	var fid: String = se.hub
+	var good: bool = fid == "lumen"
+	var member: bool = s.fac == fid
+	var enemy: Dictionary = D.FAC[enemy_of(fid)]
+	var q := {"temple": true, "good": good, "fac": fid, "state": "go", "n": 0}
+	if not member:
+		# the initiation: one shrine in the capital itself
+		q.merge({"t": "shrine", "title": "Light the path" if good else "Silence the bells", "st": se.id, "sys": se.sys,
+			"karma": 30 if good else -30, "reward": 300, "step": -1})
+		q.obj = ("Light the beacon shrine in " if good else "Snuff the bell shrine in ") + se.name
+		q.text = ("Prove your heart before you take the oath. A beacon shrine in this city has gone dark. Light it." if good
+			else "Prove your nerve. The Order rings its bells from a shrine in this city. Put it out.")
+		return q
+	var step := clampi(int(s.facjobs), 0, 8)
+	var band := step / 3
+	var cap_st = null
+	for id in st:
+		if st[id].kind == "capital" and st[id].hub == fid:
+			cap_st = st[id]
+	var home_sys: int = int(cap_st.sys) if cap_st != null else int(se.sys)
+	var rng := D.rng(int(s.seed) + step * 7919 + (17 if good else 29))
+	var sites := duty_sites(home_sys, band)
+	if sites.is_empty():
+		sites = duty_sites(home_sys, 0) + duty_sites(home_sys, 1) + duty_sites(home_sys, 2)
+	if sites.is_empty():
+		sites = [se]
+	var dest: Dictionary = sites[rng.randi_range(0, sites.size() - 1)]
+	var pool: Array = DUTY_TYPES[fid][band]
+	var kind: String = pool[rng.randi_range(0, pool.size() - 1)]
+	var where_s: String = "%s in the %s system" % [dest.name, gal[int(dest.sys)].name]
+	var foe_n: String = enemy.n
+	var tkey: String = kind
+	if not good and kind in ["shrine", "envoy", "recruit"]:
+		tkey = {"shrine": "snuff", "envoy": "decree", "recruit": "recruit_u"}[kind]
+	var tlist: Array = DUTY_TITLES.get(tkey, ["Duty"])
+	q.merge({"t": kind, "title": tlist[mini(band, tlist.size() - 1)], "st": dest.id, "sys": int(dest.sys), "step": step,
+		"karma": (5 + band * 2) * (1 if good else -1), "reward": 700 + step * 300 + int(dist_ly(home_sys, int(dest.sys)) * 25)})
 	match kind:
-		"relay":
-			q.obj = ("Restore the signal" if good else "Invert the signal")+" · 1/"+str(count)
-			q.text = "Bring the beacon network back online. Match the pulse count at each relay." if good else "Drown out the watch bells. Set each relay to the opposite frequency."
-		"fetch":
-			q.item = ("sun lens" if step==1 else "star compass") if good else ["black prism","lost cipher","obsidian key"][clampi(step/3,0,2)]
-			q.obj = "Recover the "+q.item
-			q.text = "Find the "+q.item+" in the city and bring it back to the altar."
-		"medicine","courier":
+		"shrine":
+			q.obj = ("Light the beacon shrine in " if good else "Snuff the beacon shrine in ") + dest.name
+			q.text = ("A beacon shrine in %s has gone dark, and travellers there are losing their way. Carry the flame to it and light it again." % where_s if good
+				else "The Order keeps a beacon shrine burning in %s. Every light they plant is a claim on the dark. Put it out." % where_s)
+			if band == 2:
+				q.n = 3   # the far shrines are watched
+		"envoy":
 			q.patient = D.who(rng)
-			q.obj = ("Bring medicine to " if kind=="medicine" else "Reach ")+q.patient
-			q.text = q.obj+(". The healer is waiting." if kind=="medicine" else " with the sealed message within two minutes.")
+			q.obj = "Deliver the %s to %s" % ["Order's writ" if good else "sealed decree", q.patient]
+			q.text = ("Our sister house in %s is waiting on word from the council. Put this writ into the hands of %s, and no one else." % [where_s, q.patient] if good
+				else "Carry this decree to %s, our hand in %s. Break the seal and I'll know." % [q.patient, where_s])
+		"recruit":
+			q.patient = D.who(rng)
+			q.obj = "Recruit %s in %s" % [q.patient, dest.name]
+			q.text = ("%s, in %s, has been helping strangers with nothing to gain. The Order could use a heart like that. Find them and offer them the oath." % [q.patient, where_s] if good
+				else "%s, in %s, broke three arms in a market brawl and didn't even break a sweat. Bring them into the Covenant." % [q.patient, where_s])
+		"medicine":
+			q.patient = D.who(rng)
+			q.obj = "Bring the healer's draught to " + q.patient
+			q.text = "Fever has reached %s. Our healer there, %s, ran out of draught days ago. Take them a fresh supply." % [where_s, q.patient]
+		"rescue":
+			q.gang = D.pick(rng, D.GANGS)
+			q.n = 3 + band
+			q.captive = D.who(rng)
+			q.obj = "Free %s in %s" % [q.captive, dest.name]
+			q.text = "The %s are holding our initiate %s in %s. Get them out." % [q.gang, q.captive, where_s]
+		"bounty":
+			q.target = D.who(rng)
+			q.n = 2 + band
+			q.obj = "Bring %s, a %s agent, to justice in %s" % [q.target, foe_n, dest.name]
+			q.text = "%s, an agent of the %s, has been poisoning wells in %s. Bring them to justice." % [q.target, foe_n, where_s]
+		"fetch":
+			q.item = D.pick(rng, ["sun lens", "star compass", "dawn bell", "first lantern"])
+			q.obj = "Recover the %s in %s" % [q.item, dest.name]
+			q.text = "The %s, one of our relics, turned up in %s. Recover it." % [q.item, where_s]
+		"pirates":
+			q.tsys = int(dest.sys)
+			q.st = se.id
+			q.sys = int(se.sys)
+			q.target = "the %s raider %s" % [foe_n, D.nm(rng, 2, 2)]
+			q.obj = "Destroy " + q.target
+			q.text = "A %s raider is preying on pilgrims in the %s system. Find it and destroy it." % [foe_n, gal[int(dest.sys)].name]
+		"steal":
+			q.item = D.pick(rng, ["black prism", "lost cipher", "obsidian key", "hollow crown"])
+			q.obj = "Take the %s in %s" % [q.item, dest.name]
+			q.text = "The %s sits in a collector's house in %s. It was always ours. Take it back. Quietly." % [q.item, where_s]
+		"hit":
+			q.target = D.who(rng)
+			q.n = 2 + band
+			q.obj = "Silence %s in %s" % [q.target, dest.name]
+			q.text = "%s has been selling our names to the %s from %s. Make sure they never sell another." % [q.target, foe_n, where_s]
+		"jailbreak":
+			q.captive = D.who(rng)
+			q.n = 2 + band
+			q.obj = "Break %s out in %s" % [q.captive, dest.name]
+			q.text = "Our agent %s was taken in %s. The wardens are moving them right now. Get them back." % [q.captive, where_s]
+		"duel":
+			q.target = D.who(rng) + " of the " + foe_n
+			q.obj = "Defeat %s in %s" % [q.target, dest.name]
+			q.text = "%s is in %s, boasting that no Covenant blade can touch them. Prove them wrong, in front of everyone." % [q.target, where_s]
+		"raid":
+			q.tsys = int(dest.sys)
+			q.st = se.id
+			q.sys = int(se.sys)
+			q.target = "the %s supply freighter" % foe_n
+			q.obj = "Raid " + q.target
+			q.text = "A %s supply freighter is crossing the %s system. Knock it out of the sky." % [foe_n, gal[int(dest.sys)].name]
+		"clear":
+			q.gang = ("%s zealots" % foe_n) if not good else D.pick(rng, D.GANGS)
+			q.n = 4 + band
+			q.obj = "Drive the %s out of %s" % [q.gang, dest.name]
+			q.text = ("The %s have taken over the streets of %s. Drive them out." % [q.gang, where_s] if good
+				else "%s preachers have been stirring up %s. Break their gathering." % [foe_n, where_s])
+	if DUTY_TWISTS.has(kind) and rng.randf() < 0.45:
+		var tw: Array = DUTY_TWISTS[kind]
+		q.twist = tw[rng.randi_range(0, tw.size() - 1)]
+	q.text += "\n\nReport to any %s hub when it's done." % D.FAC[fid].n
 	return q
+
+## The nearest of a faction's hubs to where you are (for reporting a duty).
+func nearest_hub(fid:String) -> Dictionary:
+	var best := {}
+	var bd := INF
+	for id in st:
+		var o: Dictionary = st[id]
+		if o.get("hub", "") != fid or o.sys == honk_id:
+			continue
+		var d := dist_ly(int(s.sys), int(o.sys)) + (0.0 if o.sys == s.sys else 1.0)
+		if d < bd:
+			bd = d
+			best = o
+	return best
 
 func rank_i() -> int:
 	return mini(3, int(s.get("facjobs", 0)) / 3)
@@ -713,7 +865,10 @@ func obj_of(q) -> Dictionary:
 	if q.t in ["pirates", "raid"] and q.state == "go":
 		return {"sys": int(q.tsys), "st": "", "t": q.obj}
 	if q.get("temple",false) and q.state == "return":
-		return {"sys":int(q.sys),"st":q.st,"t":"Return to "+D.FAC[q.fac].cap}
+		var hub := nearest_hub(str(q.fac))
+		if not hub.is_empty():
+			return {"sys": int(hub.sys), "st": hub.id, "t": "Report to the %s hub in %s" % [D.FAC[q.fac].n, hub.name]}
+		return {"sys":int(q.sys),"st":q.st,"t":"Report to any %s hub" % D.FAC[q.fac].n}
 	return {"sys": int(q.sys), "st": q.st, "t": q.obj if q.state == "go" else "Return to the job giver in " + st[q.st].name}
 
 func objectives() -> Array:
@@ -753,9 +908,12 @@ func finish_quest(paid:bool = true) -> void:
 		s.credits += q.reward
 		toast.emit("Job done! +%s" % D.cr(q.reward), "g")
 	karma(int(q.karma), "job: " + str(q.obj).to_lower())
-	if q.fac != "" and q.fac == s.fac:
+	if q.get("temple", false) and q.fac != "" and q.fac == s.fac and int(q.get("step", -1)) >= 0:
 		var before = rank_i()
 		s.facjobs += 1
+		if not s.has("duty_log"):
+			s.duty_log = []
+		s.duty_log.append(int(q.get("tsys", q.sys)))
 		if rank_i() > before and main != null:
 			main.ui.cutscene_rank(s.fac, rank_i())
 	s.jobs += 1

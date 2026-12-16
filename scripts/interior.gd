@@ -802,7 +802,7 @@ func build_sanctuary() -> void:
 	for f in 3:
 		var X: float = SANCT_X[f]
 		var h := 15.0 if f == 2 else 10.0
-		hall(X, h, P)
+		hall(X, h, P, f != 2)
 		# lift platform on the south side of every floor
 		var lp := Vector3(X, 0, 17.0)
 		for j in 17:
@@ -833,7 +833,7 @@ func build_sanctuary() -> void:
 	sf.start_p = Vector3(SANCT_X[0], 0, 13.0)
 
 ## One grand hall: inlaid floor, pilasters, coffered ceiling, tall coloured windows, lamps.
-func hall(X:float, h:float, P:Dictionary) -> void:
+func hall(X:float, h:float, P:Dictionary, emblem:bool = true) -> void:
 	var x0 := X - 25.0
 	var z0 := -22.0
 	var w := 50.0
@@ -847,13 +847,14 @@ func hall(X:float, h:float, P:Dictionary) -> void:
 			if i == 0 or j == 0 or i == 24 or j == 21:
 				c = P.trim
 			Vox.box(acc, Vector3(x0 + i * t + 0.03, 0.0, z0 + j * t + 0.03), Vector3(t - 0.06, 0.02, t - 0.06), c)
-	# central emblem: concentric rings with rays
-	for ring in 3:
+	# central emblem: concentric rings with rays (not in the throne room, where the carpet
+	# runs through the middle and the two flickered against each other)
+	for ring in (3 if emblem else 0):
 		var rr := 3.0 + ring * 2.2
 		for k in 32:
 			var a := k * TAU / 32.0
 			Vox.box(em if ring == 1 else acc, Vector3(X + cos(a) * rr - 0.2, 0.03, sin(a) * rr - 0.2), Vector3(0.4, 0.02, 0.4), P.inlay if ring == 1 else P.trim)
-	for k2 in 8:
+	for k2 in (8 if emblem else 0):
 		var a2 := k2 * TAU / 8.0
 		for s2 in 6:
 			var rr2 := 0.8 + s2 * 0.4

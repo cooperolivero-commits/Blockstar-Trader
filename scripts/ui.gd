@@ -1867,7 +1867,7 @@ func cutscene_join(fac:String) -> void:
 		lines = [{"who": lead, "col": f.col, "text": "You have a talent for leaving things worse than you found them. Good."},
 			{"who": lead, "col": f.col, "text": "This blade drinks fear. Feed it. The Covenant rewards results, never excuses."},
 			{"who": lead, "col": f.col, "text": "Hold Q, or RB, and let the dark answer. Fail us and it will answer for us."}]
-	lines.append({"who":lead,"col":f.col,"text": "You begin with "+", ".join(Game.temple_powers(fac,0))+". Complete three duties per promotion. Return to "+f.cap+" for assignments."})
+	lines.append({"who":lead,"col":f.col,"text": "You begin with "+", ".join(Game.temple_powers(fac,0))+". Complete three duties per promotion. Each one sends you to a different star system, further out with every rank. Any "+D.FAC[fac].n+" hub hands out duties and takes your reports."})
 	cutscene(lines, fac)
 
 func cutscene_expelled(fac:String) -> void:
@@ -1932,6 +1932,7 @@ func open_cheats() -> void:
 			["Spawn a freighter (space)", func(): main.space.cheat_freighter()],
 			["Become faction leader", func(): cheat_lead()],
 			["Win campaign stage", func(): cheat_campaign_step()],
+			["Complete job objective", func(): cheat_job_done()],
 		]
 		for a in acts:
 			var cb2: Callable = a[1]
@@ -2920,11 +2921,12 @@ func shop_hub(se:Dictionary) -> void:
 		note("You serve the "+D.FAC[s.fac].n+". Leave that faction before taking a new oath.")
 		return
 	var q = s.quest
-	var trial: bool = q != null and q.get("temple",false) and q.st == se.id
+	# a duty is reported at any of its faction's hubs, wherever in the galaxy you finished it
+	var trial: bool = q != null and q.get("temple",false) and (str(q.fac) == fid and (member or q.st == se.id))
 	if member:
-		sec(Game.rank_name()+"   ·   "+str(int(s.facjobs))+" duties completed")
+		sec(Game.rank_name()+"   ·   "+str(int(s.facjobs))+(" duty" if int(s.facjobs) == 1 else " duties")+" completed")
 		if Game.rank_i()<3:
-			note("%d more for %s" % [3-int(s.facjobs)%3,f.ranks[Game.rank_i()+1]])
+			note("%d more for %s. Each duty takes you to a new star system, further out every rank." % [3-int(s.facjobs)%3,f.ranks[Game.rank_i()+1]])
 	else:
 		note("Karma %+d   ·   Need %s%d to join" % [int(s.karma),"at least +" if fid=="lumen" else "at most ",int(f.need)])
 	if trial and q.state == "return":
@@ -2951,13 +2953,14 @@ func shop_hub(se:Dictionary) -> void:
 			close_all()
 			cutscene_join(fid)
 		content.add_child(btn("Join the "+f.n,join_order,true,true))
-	elif se.kind=="capital" and (not member or Game.rank_i()<3):
+	elif (member and Game.rank_i()<3) or (not member and se.kind=="capital"):
 		if q==null:
 			var duty := Game.temple_task(se)
 			var take = func():
 				close_all()
 				main.surf.start_trial(duty)
-			card(duty.title,"%+d karma" % duty.karma,duty.text,[btn("Accept duty",take,true,true)])
+			var where_s: String = Game.where(Game.obj_of(duty))
+			card(duty.title,"%s · %+d karma" % [D.cr(int(duty.reward)), int(duty.karma)],"Where: %s\n%s" % [where_s, duty.text],[btn("Accept duty",take,true,true)])
 		else:
 			note(("Active duty · " if trial else "Finish or drop your current job first · ")+q.obj)
 	elif not member:
@@ -3007,6 +3010,19 @@ func leader_talk(fac:String, who:String) -> void:
 		{"t": "Not yet", "fn": func(): pass}])
 
 ## The war table: pick an enemy system and run its three-stage campaign.
+func cheat_job_done() -> void:
+	var q = Game.s.quest
+	if q == null or q.get("state", "") != "go":
+		toast("No job objective to complete.", "w")
+		return
+	if q.has("campaign"):
+		cheat_campaign_step()
+		return
+	main.surf.drop_objective_only()
+	q.state = "return"
+	toast(main.surf.done_msg(q, "Objective done. Return to the job giver."), "g")
+	Game.changed.emit()
+
 func cheat_lead() -> void:
 	var f := str(Game.s.get("fac", ""))
 	if f == "":
